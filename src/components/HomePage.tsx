@@ -80,16 +80,6 @@ export const HomePage: React.FC<HomePageProps> = ({
           </div>
         )}
       </main>
-
-      {/* Subtle Green Branding Footer */}
-      <footer className="shrink-0 py-5 pb-safe px-4 text-center select-none">
-        <p className="text-xs sm:text-[13px] font-medium text-emerald-600 dark:text-emerald-400">
-          Made with ❤️ by Guru
-        </p>
-        <p className="mt-1 text-[11.5px] text-emerald-700/80 dark:text-emerald-400/75">
-          © 2026 Orvix Browser. All Rights Reserved.
-        </p>
-      </footer>
     </div>
   );
 };

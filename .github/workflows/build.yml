@@ -1,0 +1,149 @@
+name: Build Orvix Android APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+jobs:
+  build-android-apk:
+    name: Build Orvix Browser APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Install dependencies and build web bundle
+        run: |
+          npm install
+          npm run build
+
+      - name: Install Capacitor and sync Android platform
+        run: |
+          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+          if [ ! -f "capacitor.config.json" ] && [ ! -f "capacitor.config.ts" ]; then
+            npx cap init "Orvix" "com.mandal.orvix" --web-dir dist
+          fi
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Configure AndroidManifest.xml permissions and cleartext traffic
+        run: |
+          node -e '
+            const fs = require("fs");
+            const manifestPath = "android/app/src/main/AndroidManifest.xml";
+            let xml = fs.readFileSync(manifestPath, "utf8");
+
+            // Ensure android:usesCleartextTraffic="true" on <application>
+            if (/android:usesCleartextTraffic=/.test(xml)) {
+              xml = xml.replace(/android:usesCleartextTraffic="[^"]*"/, "android:usesCleartextTraffic=\"true\"");
+            } else {
+              xml = xml.replace(/<application\b/, "<application\n        android:usesCleartextTraffic=\"true\"");
+            }
+
+            // Ensure required browser permissions are declared
+            const requiredPermissions = [
+              "android.permission.INTERNET",
+              "android.permission.ACCESS_NETWORK_STATE",
+              "android.permission.CAMERA",
+              "android.permission.RECORD_AUDIO",
+              "android.permission.READ_EXTERNAL_STORAGE",
+              "android.permission.WRITE_EXTERNAL_STORAGE"
+            ];
+
+            const missingLines = requiredPermissions
+              .filter((perm) => !xml.includes(`android:name="${perm}"`))
+              .map((perm) => `    <uses-permission android:name="${perm}" />`);
+
+            if (missingLines.length > 0) {
+              xml = xml.replace(
+                /<application\b/,
+                `${missingLines.join("\n")}\n\n    <application`
+              );
+            }
+
+            fs.writeFileSync(manifestPath, xml, "utf8");
+            console.log("Updated AndroidManifest.xml successfully.");
+          '
+
+      - name: Generate custom Android launcher icons
+        run: |
+          ICON_SRC=""
+          if [ -f "icon.png" ]; then
+            ICON_SRC="icon.png"
+          elif [ -f "public/icon.png" ]; then
+            ICON_SRC="public/icon.png"
+          fi
+
+          if [ -n "$ICON_SRC" ]; then
+            echo "Found custom icon at $ICON_SRC — generating Android mipmap icons..."
+            if ! command -v convert >/dev/null 2>&1; then
+              sudo apt-get update
+              sudo apt-get install -y imagemagick
+            fi
+
+            RES_DIR="android/app/src/main/res"
+            rm -rf "$RES_DIR/mipmap-anydpi-v26"
+
+            declare -A LAUNCHER_SIZES=(
+              ["mipmap-mdpi"]=48
+              ["mipmap-hdpi"]=72
+              ["mipmap-xhdpi"]=96
+              ["mipmap-xxhdpi"]=144
+              ["mipmap-xxxhdpi"]=192
+            )
+
+            declare -A FOREGROUND_SIZES=(
+              ["mipmap-mdpi"]=108
+              ["mipmap-hdpi"]=162
+              ["mipmap-xhdpi"]=216
+              ["mipmap-xxhdpi"]=324
+              ["mipmap-xxxhdpi"]=432
+            )
+
+            for DENSITY in "${!LAUNCHER_SIZES[@]}"; do
+              OUT_DIR="$RES_DIR/$DENSITY"
+              mkdir -p "$OUT_DIR"
+              rm -f "$OUT_DIR"/ic_launcher*.webp
+
+              SIZE="${LAUNCHER_SIZES[$DENSITY]}"
+              FG_SIZE="${FOREGROUND_SIZES[$DENSITY]}"
+
+              convert "$ICON_SRC" -resize "${SIZE}x${SIZE}^" -gravity center -extent "${SIZE}x${SIZE}" "PNG32:$OUT_DIR/ic_launcher.png"
+              convert "$ICON_SRC" -resize "${SIZE}x${SIZE}^" -gravity center -extent "${SIZE}x${SIZE}" "PNG32:$OUT_DIR/ic_launcher_round.png"
+              convert "$ICON_SRC" -resize "${FG_SIZE}x${FG_SIZE}^" -gravity center -extent "${FG_SIZE}x${FG_SIZE}" "PNG32:$OUT_DIR/ic_launcher_foreground.png"
+            done
+
+            echo "Custom launcher icons replaced across mipmap-mdpi through mipmap-xxxhdpi."
+          else
+            echo "No icon.png or public/icon.png found; keeping default Capacitor icons."
+          fi
+
+      - name: Build Android Debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload Orvix Browser APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Orvix-Browser-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
