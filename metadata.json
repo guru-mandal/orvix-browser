@@ -1,0 +1,6 @@
+{
+  "name": "Orvix Browser",
+  "description": "Fast, lightweight Android-first mobile web browser with multi-tab management, ultra-strict ad & redirect shield, synced bookmarks, downloads, and extensions.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

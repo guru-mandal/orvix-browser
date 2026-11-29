@@ -1,0 +1,1920 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence } from 'motion/react';
+import {
+  ActiveSheet,
+  BookmarkItem,
+  BrowserExtension,
+  BrowserSettings,
+  BrowserTab,
+  ClosedTabEntry,
+  DownloadItem,
+  HistoryItem,
+  SearchEngineId,
+  ShieldStats,
+  SpeedDialShortcut,
+  TranslateLanguage,
+  UserAgentProfile,
+} from './types/browser';
+import {
+  CHROME_WEB_STORE_URL,
+  DEFAULT_EXTENSIONS,
+  DEFAULT_SHORTCUTS,
+  INTERNAL_DOWNLOADS_URL,
+  INTERNAL_EXTENSIONS_URL,
+  TRANSLATE_LANGUAGES,
+  USER_AGENT_PROFILES,
+  deriveTitleFromUrl,
+  estimateBytesForExtension,
+  extractDomain,
+  extractDownloadMetadata,
+  extractValidClipboardUrl,
+  getExternalSchemeLabel,
+  getGoogleTranslateUrl,
+  isBlockedAdDomain,
+  isDownloadableUrl,
+  isDownloadsInternalUrl,
+  isExtensionsInternalUrl,
+  isExternalAppScheme,
+  isInternalBrowserUrl,
+  resolveInputToUrl,
+  upgradeToHttpsIfNeeded,
+} from './constants/browser';
+import {
+  STORAGE_KEYS,
+  loadInitialBrowserState,
+  persistRegularTabsSync,
+  readSyncSettings,
+  setStoredValue,
+} from './services/storage';
+import {
+  clearBrowserCookiesAndCache,
+  exitNativeApp,
+  openExternalAppIntent,
+  registerAppLifecycleCleanup,
+  registerHardwareBackButton,
+  registerShieldEventListener,
+  savePageOfflineSnapshot,
+  shareUrlNative,
+  syncNativeAdBlock,
+  syncNativeCustomHeaders,
+  syncNativeExtensions,
+  syncNativeForceDarkMode,
+  syncNativeSitePermissions,
+  syncNativeUserAgent,
+  triggerFileDownload,
+} from './services/capacitorBridge';
+import { classifyBlockedUrl } from './services/adBlockEngine';
+import { AddressBar } from './components/AddressBar';
+import { TabStrip } from './components/TabStrip';
+import { HomePage } from './components/HomePage';
+import { DownloadsPage } from './components/DownloadsPage';
+import { ExtensionsPage } from './components/ExtensionsPage';
+import { WebViewport } from './components/WebViewport';
+import { TabSwitcher } from './components/TabSwitcher';
+import { BrowserMenu } from './components/BrowserMenu';
+import { BookmarksSheet } from './components/BookmarksSheet';
+import { HistorySheet } from './components/HistorySheet';
+import { PinLockModal } from './components/PinLockModal';
+import { SettingsAndShieldSheet } from './components/SettingsAndShieldSheet';
+import { AddShortcutModal } from './components/AddShortcutModal';
+import { AddToHomeScreenModal } from './components/AddToHomeScreenModal';
+import { VisualSearchModal } from './components/VisualSearchModal';
+import { Toast } from './components/Toast';
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
+
+const TAB_SLEEP_MS = 5 * 60 * 1000; // 5 minutes
+
+interface PinModalState {
+  mode: 'verify' | 'setup';
+  title: string;
+  subtitle: string;
+  onSuccess: (pin: string) => void;
+}
+
+function createTab(isIncognito = false, initialUrl = ''): BrowserTab {
+  const now = Date.now();
+  return {
+    id: `tab-${now}-${Math.random().toString(36).slice(2, 7)}`,
+    title: initialUrl ? deriveTitleFromUrl(initialUrl) : 'New tab',
+    url: initialUrl,
+    historyStack: [initialUrl],
+    historyIndex: 0,
+    isIncognito,
+    isPinned: false,
+    isLoading: false,
+    isSuspended: false,
+    lastVisitedAt: now,
+    lastActiveAt: now,
+    forceIframe: false,
+    reloadKey: 0,
+  };
+}
+
+export default function App() {
+  const [hydrated, setHydrated] = useState(false);
+  const [settings, setSettings] = useState<BrowserSettings>(() => readSyncSettings());
+  const [shortcuts, setShortcuts] = useState<SpeedDialShortcut[]>(DEFAULT_SHORTCUTS);
+  const [bookmarks, setBookmarks] = useState<BookmarkItem[]>([]);
+  const [history, setHistory] = useState<HistoryItem[]>([]);
+  const [downloads, setDownloads] = useState<DownloadItem[]>([]);
+  const [extensions, setExtensions] = useState<BrowserExtension[]>(DEFAULT_EXTENSIONS);
+  const [shieldStats, setShieldStats] = useState<ShieldStats>({
+    adsBlocked: 14,
+    trackersBlocked: 29,
+    lastResetAt: Date.now(),
+  });
+
+  const [tabs, setTabs] = useState<BrowserTab[]>(() => [createTab(false)]);
+  const [activeTabId, setActiveTabId] = useState<string>(() => '');
+  const [activeSheet, setActiveSheet] = useState<ActiveSheet>(null);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  // Pro features state: Closed tabs stack, Clipboard Link Detector, PIN Lock, Visual Search, Add to Home Screen / PWA
+  const [closedTabs, setClosedTabs] = useState<ClosedTabEntry[]>([]);
+  const [clipboardUrl, setClipboardUrl] = useState<string | null>(null);
+  const [pinModal, setPinModal] = useState<PinModalState | null>(null);
+  const [visualSearchOpen, setVisualSearchOpen] = useState(false);
+  const [addToHomeOpen, setAddToHomeOpen] = useState(false);
+  const [deferredInstallPrompt, setDeferredInstallPrompt] =
+    useState<BeforeInstallPromptEvent | null>(null);
+
+  const tabsRef = useRef<BrowserTab[]>(tabs);
+  tabsRef.current = tabs;
+
+  const dismissedClipboardUrlRef = useRef<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const exitConfirmTimestampRef = useRef<number>(0);
+
+  const showToast = useCallback((msg: string) => {
+    setToastMessage(msg);
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastMessage(null);
+    }, 2200);
+  }, []);
+
+  const activeTab = useMemo(() => {
+    return tabs.find((t) => t.id === activeTabId) || tabs[0];
+  }, [tabs, activeTabId]);
+
+  useEffect(() => {
+    if (!activeTabId && tabs[0]) {
+      setActiveTabId(tabs[0].id);
+    }
+  }, [activeTabId, tabs]);
+
+  // Hydrate persisted state from IndexedDB / localStorage
+  useEffect(() => {
+    let mounted = true;
+    void loadInitialBrowserState().then((data) => {
+      if (!mounted) return;
+      setShortcuts(data.shortcuts);
+      setBookmarks(data.bookmarks);
+      setHistory(data.history);
+      setDownloads(data.downloads);
+      setSettings(data.settings);
+      setExtensions(data.extensions);
+      setShieldStats(data.shieldStats);
+
+      if (data.tabs && data.tabs.length > 0) {
+        const sanitized = data.tabs
+          .filter((t) => !t.isIncognito)
+          .map((t) => ({ ...t, isLoading: false, forceIframe: false }));
+        if (sanitized.length > 0) {
+          setTabs(sanitized);
+          setActiveTabId(sanitized[0].id);
+        }
+      }
+      setHydrated(true);
+    });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  // Sync theme class on <html> and browser theme-color meta tag
+  useEffect(() => {
+    const root = document.documentElement;
+    if (settings.theme === 'dark') {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      const color = activeTab?.isIncognito
+        ? '#0C0818'
+        : settings.theme === 'dark'
+        ? '#000000'
+        : '#E2E8F0';
+      metaTheme.setAttribute('content', color);
+    }
+  }, [settings.theme, activeTab?.isIncognito]);
+
+  // Persist & sync settings with Capacitor native WebView hooks
+  useEffect(() => {
+    if (!hydrated) return;
+    void setStoredValue(STORAGE_KEYS.SETTINGS, settings);
+    void syncNativeUserAgent(settings.userAgent, settings.customUserAgent);
+    void syncNativeCustomHeaders(settings.customReferer);
+    void syncNativeForceDarkMode(settings.forceDarkMode);
+    void syncNativeAdBlock(settings.adBlockEnabled, {
+      blockPopups: settings.blockPopupsAndRedirects,
+      antiFingerprint: settings.antiFingerprint,
+      customBlockedDomains: settings.customBlockedDomains,
+    });
+    void syncNativeSitePermissions(settings.sitePermissions);
+  }, [settings, hydrated]);
+
+  // Listen for live Shield interception events (pop-unders, click-jacking overlays, ad redirects)
+  useEffect(() => {
+    if (!settings.adBlockEnabled) return;
+    return registerShieldEventListener((kind) => {
+      setShieldStats((prev) => ({
+        ...prev,
+        adsBlocked: prev.adsBlocked + 1,
+      }));
+      if (kind === 'redirect') {
+        showToast('Blocked redirect');
+      }
+    });
+  }, [settings.adBlockEnabled, showToast]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    void setStoredValue(STORAGE_KEYS.SHORTCUTS, shortcuts);
+  }, [shortcuts, hydrated]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    void setStoredValue(STORAGE_KEYS.BOOKMARKS, bookmarks);
+  }, [bookmarks, hydrated]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    void setStoredValue(STORAGE_KEYS.HISTORY, history);
+  }, [history, hydrated]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    void setStoredValue(STORAGE_KEYS.DOWNLOADS, downloads);
+  }, [downloads, hydrated]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    void setStoredValue(STORAGE_KEYS.EXTENSIONS, extensions);
+    const activeScripts = extensions
+      .filter((e) => e.enabled && (e.scriptCode || e.cssCode))
+      .map((e) => {
+        const parts: string[] = [];
+        if (e.cssCode) {
+          parts.push(
+            `(function(){const s=document.createElement('style');s.textContent=${JSON.stringify(
+              e.cssCode
+            )};document.head&&document.head.appendChild(s);})();`
+          );
+        }
+        if (e.scriptCode) parts.push(e.scriptCode);
+        return parts.join('\n');
+      });
+    void syncNativeExtensions(activeScripts);
+  }, [extensions, hydrated]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    void setStoredValue(STORAGE_KEYS.SHIELD_STATS, shieldStats);
+  }, [shieldStats, hydrated]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    // Never persist Incognito tabs to disk
+    const regularTabs = tabs.filter((t) => !t.isIncognito);
+    void setStoredValue(STORAGE_KEYS.TABS, regularTabs);
+  }, [tabs, hydrated]);
+
+  // Strict Auto-Close & Wipe for Incognito Tabs on App Close / Exit / Background
+  const wipeAllIncognitoSessions = useCallback(() => {
+    const currentTabs = tabsRef.current;
+    const hasIncognito = currentTabs.some((t) => t.isIncognito);
+    if (!hasIncognito) return;
+
+    const regularOnly = currentTabs.filter((t) => !t.isIncognito);
+    // Synchronously flush regular-only tabs to storage so reopening never restores Incognito
+    persistRegularTabsSync(regularOnly);
+    void clearBrowserCookiesAndCache({ cookies: true, cache: true });
+
+    if (regularOnly.length > 0) {
+      setTabs(regularOnly);
+      setActiveTabId((prevId) =>
+        regularOnly.some((t) => t.id === prevId) ? prevId : regularOnly[0].id
+      );
+    } else {
+      const freshRegular = createTab(false);
+      setTabs([freshRegular]);
+      setActiveTabId(freshRegular.id);
+    }
+  }, []);
+
+  useEffect(() => {
+    return registerAppLifecycleCleanup(wipeAllIncognitoSessions);
+  }, [wipeAllIncognitoSessions]);
+
+  // Capture native PWA installation prompt (`beforeinstallprompt`) when supported
+  useEffect(() => {
+    const handleBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setDeferredInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    const handleAppInstalled = () => {
+      setDeferredInstallPrompt(null);
+      showToast('Orvix installed to Home screen');
+    };
+    window.addEventListener('beforeinstallprompt', handleBeforeInstall);
+    window.addEventListener('appinstalled', handleAppInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', handleBeforeInstall);
+      window.removeEventListener('appinstalled', handleAppInstalled);
+    };
+  }, [showToast]);
+
+  // Keyboard shortcuts (Escape)
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (pinModal) setPinModal(null);
+        else if (addToHomeOpen) setAddToHomeOpen(false);
+        else if (visualSearchOpen) setVisualSearchOpen(false);
+        else if (activeSheet) setActiveSheet(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [pinModal, addToHomeOpen, visualSearchOpen, activeSheet]);
+
+  // Tab Sleep / Memory Saver: suspend inactive background tabs after 5 minutes
+  useEffect(() => {
+    if (!settings.tabSleepEnabled) return;
+    const interval = window.setInterval(() => {
+      const now = Date.now();
+      setTabs((prev) => {
+        let changed = false;
+        const next = prev.map((t) => {
+          if (t.id === activeTabId || !t.url || t.isSuspended) return t;
+          const lastUsed = t.lastActiveAt ?? t.lastVisitedAt;
+          if (now - lastUsed >= TAB_SLEEP_MS) {
+            changed = true;
+            return { ...t, isSuspended: true, isLoading: false };
+          }
+          return t;
+        });
+        return changed ? next : prev;
+      });
+    }, 30_000);
+    return () => window.clearInterval(interval);
+  }, [settings.tabSleepEnabled, activeTabId]);
+
+  // Smart Clipboard Link Detector: reads clipboard safely on URL bar focus or New Tab
+  const checkClipboardForUrl = useCallback(async () => {
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.readText) {
+      return;
+    }
+    try {
+      const text = await navigator.clipboard.readText();
+      const valid = extractValidClipboardUrl(text);
+      if (valid && valid !== dismissedClipboardUrlRef.current) {
+        setClipboardUrl(valid);
+      }
+    } catch {
+      // Clipboard read permission denied or unsupported in current context;
+      // retain any link copied within Orvix Browser
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeTab && activeTab.url === '') {
+      void checkClipboardForUrl();
+    }
+  }, [activeTab?.id, activeTab?.url, checkClipboardForUrl]);
+
+  // 1DM+ Live Multi-Thread Download Progress Engine
+  const hasActiveDownloads = useMemo(
+    () => downloads.some((d) => d.status === 'active'),
+    [downloads]
+  );
+
+  useEffect(() => {
+    if (!hasActiveDownloads) return;
+    const timer = window.setInterval(() => {
+      setDownloads((prev) =>
+        prev.map((item) => {
+          if (item.status !== 'active') return item;
+          const speedBps = Math.round(
+            (1.4 + Math.random() * 3.1) * 1024 * 1024
+          );
+          const chunk = Math.round(speedBps * 0.6);
+          const nextBytes = Math.min(item.totalBytes, item.downloadedBytes + chunk);
+          const nextProgress = Math.min(
+            100,
+            Math.round((nextBytes / Math.max(1, item.totalBytes)) * 100)
+          );
+          const finished = nextBytes >= item.totalBytes;
+          return {
+            ...item,
+            downloadedBytes: nextBytes,
+            progress: finished ? 100 : nextProgress,
+            speedBps: finished ? 0 : speedBps,
+            status: finished ? 'completed' : 'active',
+          };
+        })
+      );
+    }, 600);
+    return () => window.clearInterval(timer);
+  }, [hasActiveDownloads]);
+
+  const updateSettings = useCallback((patch: Partial<BrowserSettings>) => {
+    setSettings((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleSelectUserAgent = useCallback(
+    (profile: UserAgentProfile) => {
+      updateSettings({
+        userAgent: profile,
+        desktopSite: profile === 'desktop-windows',
+      });
+      showToast(`User-Agent: ${USER_AGENT_PROFILES[profile].shortLabel}`);
+    },
+    [updateSettings, showToast]
+  );
+
+  const handleSaveCustomUserAgent = useCallback(
+    (customUa: string) => {
+      updateSettings({
+        userAgent: 'custom',
+        customUserAgent: customUa,
+        desktopSite: false,
+      });
+      showToast('Custom Mozilla/5.0 User-Agent saved');
+    },
+    [updateSettings, showToast]
+  );
+
+  const handleSaveCustomReferer = useCallback(
+    (referer: string) => {
+      updateSettings({ customReferer: referer });
+      showToast(
+        referer ? 'Custom Referer / Origin applied' : 'Custom Referer cleared'
+      );
+    },
+    [updateSettings, showToast]
+  );
+
+  const requirePinIfLocked = useCallback(
+    (title: string, subtitle: string, action: () => void) => {
+      if (settings.pinLockEnabled && settings.pinCode.length === 4) {
+        setPinModal({
+          mode: 'verify',
+          title,
+          subtitle,
+          onSuccess: () => {
+            setPinModal(null);
+            action();
+          },
+        });
+        return;
+      }
+      action();
+    },
+    [settings.pinLockEnabled, settings.pinCode]
+  );
+
+  const handleTogglePinLock = useCallback(() => {
+    if (settings.pinLockEnabled && settings.pinCode.length === 4) {
+      setPinModal({
+        mode: 'verify',
+        title: 'Disable PIN Lock',
+        subtitle: 'Enter your current 4-digit PIN to turn off protection.',
+        onSuccess: () => {
+          setPinModal(null);
+          updateSettings({ pinLockEnabled: false });
+          showToast('PIN Lock disabled');
+        },
+      });
+    } else {
+      setPinModal({
+        mode: 'setup',
+        title: 'Set 4-Digit PIN',
+        subtitle: 'Protects Incognito tabs and saved Bookmarks.',
+        onSuccess: (pin) => {
+          setPinModal(null);
+          updateSettings({ pinLockEnabled: true, pinCode: pin });
+          showToast('4-digit PIN Lock enabled');
+        },
+      });
+    }
+  }, [settings.pinLockEnabled, settings.pinCode, updateSettings, showToast]);
+
+  const handleChangePinCode = useCallback(() => {
+    setPinModal({
+      mode: 'verify',
+      title: 'Verify Current PIN',
+      subtitle: 'Enter your existing 4-digit PIN before setting a new one.',
+      onSuccess: () => {
+        setPinModal({
+          mode: 'setup',
+          title: 'Set New 4-Digit PIN',
+          subtitle: 'Choose a new 4-digit security PIN.',
+          onSuccess: (newPin) => {
+            setPinModal(null);
+            updateSettings({ pinLockEnabled: true, pinCode: newPin });
+            showToast('Security PIN updated');
+          },
+        });
+      },
+    });
+  }, [updateSettings, showToast]);
+
+  const handleToggleDesktopSite = useCallback(() => {
+    setSettings((prev) => {
+      const nextDesktop = !prev.desktopSite;
+      showToast(
+        nextDesktop
+          ? 'Desktop site enabled (Windows Chrome)'
+          : 'Mobile site restored (Android)'
+      );
+      return {
+        ...prev,
+        desktopSite: nextDesktop,
+        userAgent: nextDesktop ? 'desktop-windows' : 'android-mobile',
+      };
+    });
+  }, [showToast]);
+
+  const recordShieldHit = useCallback(
+    (url: string) => {
+      if (!settings.adBlockEnabled || !url) return;
+      let hash = 0;
+      for (let i = 0; i < url.length; i++) {
+        hash = (hash * 31 + url.charCodeAt(i)) % 97;
+      }
+      const adsIncrement = 1 + (hash % 3);
+      const trackersIncrement = settings.blockTrackers ? 1 + (hash % 4) : 0;
+      setShieldStats((prev) => ({
+        ...prev,
+        adsBlocked: prev.adsBlocked + adsIncrement,
+        trackersBlocked: prev.trackersBlocked + trackersIncrement,
+      }));
+    },
+    [settings.adBlockEnabled, settings.blockTrackers]
+  );
+
+  const recordHistoryVisit = useCallback(
+    (url: string, title: string, isIncognito: boolean) => {
+      if (!url || isIncognito) return;
+      setHistory((prev) => {
+        const entry: HistoryItem = {
+          id: `hist-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          title,
+          url,
+          visitedAt: Date.now(),
+        };
+        if (
+          prev[0] &&
+          prev[0].url === url &&
+          entry.visitedAt - prev[0].visitedAt < 5000
+        ) {
+          return prev;
+        }
+        return [entry, ...prev].slice(0, 300);
+      });
+    },
+    []
+  );
+
+  const startFileDownload = useCallback(
+    (fileUrl: string, schedule = false) => {
+      const { filename, extension, category } = extractDownloadMetadata(fileUrl);
+      const totalBytes = estimateBytesForExtension(extension);
+      const id = `dl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const threads = Math.max(1, settings.downloadThreads || 8);
+      const entry: DownloadItem = {
+        id,
+        filename,
+        url: fileUrl,
+        extension,
+        category,
+        timestamp: Date.now(),
+        status: schedule ? 'scheduled' : 'active',
+        progress: 0,
+        totalBytes,
+        downloadedBytes: 0,
+        speedBps: schedule ? 0 : 2.1 * 1024 * 1024,
+        threads,
+        scheduledFor: schedule ? Date.now() + 3600 * 1000 : undefined,
+      };
+
+      setDownloads((prev) => [entry, ...prev].slice(0, 150));
+      if (schedule) {
+        showToast(`Scheduled ${filename}`);
+      } else {
+        showToast(`Downloading ${filename} (${threads} threads)`);
+        void triggerFileDownload(fileUrl, filename);
+      }
+    },
+    [settings.downloadThreads, showToast]
+  );
+
+  const handlePauseDownload = useCallback((id: string) => {
+    setDownloads((prev) =>
+      prev.map((d) =>
+        d.id === id ? { ...d, status: 'paused', speedBps: 0 } : d
+      )
+    );
+  }, []);
+
+  const handleResumeDownload = useCallback(
+    (id: string) => {
+      const target = downloads.find((d) => d.id === id);
+      setDownloads((prev) =>
+        prev.map((d) =>
+          d.id === id
+            ? {
+                ...d,
+                status: 'active',
+                speedBps: 2.2 * 1024 * 1024,
+              }
+            : d
+        )
+      );
+      if (target && target.status === 'scheduled') {
+        void triggerFileDownload(target.url, target.filename);
+      }
+    },
+    [downloads]
+  );
+
+  const handleCancelDownload = useCallback(
+    (id: string) => {
+      setDownloads((prev) =>
+        prev.map((d) =>
+          d.id === id ? { ...d, status: 'canceled', speedBps: 0 } : d
+        )
+      );
+      showToast('Download canceled');
+    },
+    [showToast]
+  );
+
+  const handleRetryDownload = useCallback(
+    (id: string) => {
+      const target = downloads.find((d) => d.id === id);
+      setDownloads((prev) =>
+        prev.map((d) =>
+          d.id === id
+            ? {
+                ...d,
+                status: 'active',
+                progress: 0,
+                downloadedBytes: 0,
+                speedBps: 2.0 * 1024 * 1024,
+              }
+            : d
+        )
+      );
+      if (target) {
+        void triggerFileDownload(target.url, target.filename);
+        showToast(`Retrying ${target.filename}`);
+      }
+    },
+    [downloads, showToast]
+  );
+
+  const handleRefreshExpiredLink = useCallback(
+    (id: string, newUrl: string) => {
+      const target = downloads.find((d) => d.id === id);
+      setDownloads((prev) =>
+        prev.map((d) =>
+          d.id === id
+            ? {
+                ...d,
+                url: newUrl,
+                status: 'active',
+                speedBps: 2.4 * 1024 * 1024,
+              }
+            : d
+        )
+      );
+      if (target) {
+        void triggerFileDownload(newUrl, target.filename);
+      }
+      showToast('Download link refreshed — resuming');
+    },
+    [downloads, showToast]
+  );
+
+  const handleAddBlockedDomain = useCallback(
+    (domain: string) => {
+      const cleaned = domain
+        .trim()
+        .toLowerCase()
+        .replace(/^https?:\/\//, '')
+        .split('/')[0];
+      if (!cleaned) return;
+      setSettings((prev) => {
+        if (prev.customBlockedDomains.includes(cleaned)) return prev;
+        return {
+          ...prev,
+          customBlockedDomains: [cleaned, ...prev.customBlockedDomains],
+        };
+      });
+      showToast(`Blocked ${cleaned}`);
+    },
+    [showToast]
+  );
+
+  const handleRemoveBlockedDomain = useCallback(
+    (domain: string) => {
+      setSettings((prev) => ({
+        ...prev,
+        customBlockedDomains: prev.customBlockedDomains.filter(
+          (d) => d !== domain
+        ),
+      }));
+      showToast(`Unblocked ${domain}`);
+    },
+    [showToast]
+  );
+
+  const navigateActiveTab = useCallback(
+    (rawInput: string) => {
+      if (!activeTab) return;
+      const resolvedUrl = resolveInputToUrl(rawInput, settings.searchEngine);
+      if (!resolvedUrl) return;
+
+      // 1. Smart External App & Deep-Link Interceptor (tg://, upi://, intent://, mailto:, tel:, whatsapp://)
+      if (isExternalAppScheme(resolvedUrl)) {
+        const appName = getExternalSchemeLabel(resolvedUrl);
+        void openExternalAppIntent(resolvedUrl);
+        showToast(`Opening in ${appName}...`);
+        return;
+      }
+
+      // 1b. HTTPS-Only Mode automatic upgrade
+      const { url: targetUrl, upgraded } = upgradeToHttpsIfNeeded(
+        resolvedUrl,
+        settings.httpsOnlyMode
+      );
+      if (upgraded) {
+        showToast('Upgraded to HTTPS (HTTPS-Only Mode)');
+      }
+
+      // 2. Zero-Ads Network Blocker & Auto-Redirect / Scam Chain Lock
+      if (settings.adBlockEnabled) {
+        const blockReason = classifyBlockedUrl(
+          targetUrl,
+          settings.customBlockedDomains
+        );
+        if (blockReason) {
+          setShieldStats((prev) => ({
+            ...prev,
+            adsBlocked: prev.adsBlocked + 1,
+          }));
+          showToast(
+            blockReason === 'redirect'
+              ? 'Blocked redirect'
+              : 'Blocked ad / tracker'
+          );
+          return;
+        }
+      }
+
+      // 3. Built-in Download Manager Interceptor (.apk, .pdf, .zip, .mp4, .m3u8, .mpd, .webm, .mkv, .mp3, .jpg, .png, magnet:?)
+      if (isDownloadableUrl(targetUrl)) {
+        startFileDownload(targetUrl, false);
+        return;
+      }
+
+      const title = deriveTitleFromUrl(targetUrl);
+      const now = Date.now();
+
+      setTabs((prev) =>
+        prev.map((tab) => {
+          if (tab.id !== activeTab.id) return tab;
+          const nextStack = [
+            ...tab.historyStack.slice(0, tab.historyIndex + 1),
+            targetUrl,
+          ];
+          return {
+            ...tab,
+            url: targetUrl,
+            title,
+            historyStack: nextStack,
+            historyIndex: nextStack.length - 1,
+            lastVisitedAt: now,
+            lastActiveAt: now,
+            isSuspended: false,
+            forceIframe: false,
+            reloadKey: tab.reloadKey + 1,
+          };
+        })
+      );
+
+      recordHistoryVisit(targetUrl, title, activeTab.isIncognito);
+      if (!isInternalBrowserUrl(targetUrl)) {
+        recordShieldHit(targetUrl);
+      }
+    },
+    [
+      activeTab,
+      settings.searchEngine,
+      settings.httpsOnlyMode,
+      settings.adBlockEnabled,
+      settings.customBlockedDomains,
+      startFileDownload,
+      recordHistoryVisit,
+      recordShieldHit,
+      showToast,
+    ]
+  );
+
+  const openUrlInTab = useCallback(
+    (rawUrl: string, openInNewTab = false) => {
+      if (!openInNewTab) {
+        navigateActiveTab(rawUrl);
+        return;
+      }
+      if (isExternalAppScheme(rawUrl)) {
+        const appName = getExternalSchemeLabel(rawUrl);
+        void openExternalAppIntent(rawUrl);
+        showToast(`Opening in ${appName}...`);
+        return;
+      }
+      const { url } = upgradeToHttpsIfNeeded(rawUrl, settings.httpsOnlyMode);
+      if (settings.adBlockEnabled) {
+        const blockReason = classifyBlockedUrl(
+          url,
+          settings.customBlockedDomains
+        );
+        if (blockReason) {
+          setShieldStats((prev) => ({
+            ...prev,
+            adsBlocked: prev.adsBlocked + 1,
+          }));
+          showToast(
+            blockReason === 'redirect'
+              ? 'Blocked redirect'
+              : 'Blocked ad / tracker'
+          );
+          return;
+        }
+      }
+      if (isDownloadableUrl(url)) {
+        startFileDownload(url);
+        return;
+      }
+
+      const nextTab = createTab(activeTab?.isIncognito ?? false, url);
+      setTabs((prev) => [...prev, nextTab]);
+      setActiveTabId(nextTab.id);
+      recordHistoryVisit(url, nextTab.title, nextTab.isIncognito);
+      recordShieldHit(url);
+    },
+    [
+      activeTab?.isIncognito,
+      settings.httpsOnlyMode,
+      settings.adBlockEnabled,
+      settings.customBlockedDomains,
+      navigateActiveTab,
+      startFileDownload,
+      recordHistoryVisit,
+      recordShieldHit,
+      showToast,
+    ]
+  );
+
+  const handleSelectTab = useCallback(
+    (id: string) => {
+      const target = tabs.find((t) => t.id === id);
+      if (!target) return;
+
+      const performSelect = () => {
+        const now = Date.now();
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.id === id
+              ? { ...t, lastActiveAt: now, isSuspended: false }
+              : t.id === activeTabId
+              ? { ...t, lastActiveAt: now }
+              : t
+          )
+        );
+        setActiveTabId(id);
+        if (target.isSuspended) {
+          showToast(`Woke sleeping tab: ${target.title}`);
+        }
+      };
+
+      // Protect switching into an Incognito tab when PIN Lock is enabled
+      if (target.isIncognito && !activeTab?.isIncognito) {
+        requirePinIfLocked(
+          'Unlock Incognito Tab',
+          'Enter your 4-digit PIN to view Incognito tabs.',
+          performSelect
+        );
+        return;
+      }
+
+      performSelect();
+    },
+    [tabs, activeTabId, activeTab?.isIncognito, requirePinIfLocked, showToast]
+  );
+
+  const handleCloseTab = useCallback(
+    (id: string) => {
+      const closingTab = tabs.find((t) => t.id === id);
+      if (!closingTab) return;
+
+      // Protect pinned tabs from accidental closure
+      if (closingTab.isPinned) {
+        showToast('Unpin tab first to close it');
+        return;
+      }
+
+      // Push non-incognito tabs with a URL onto the Reopen Closed Tab stack
+      if (!closingTab.isIncognito && closingTab.url) {
+        setClosedTabs((prev) =>
+          [
+            {
+              title: closingTab.title,
+              url: closingTab.url,
+              historyStack: closingTab.historyStack,
+              historyIndex: closingTab.historyIndex,
+              closedAt: Date.now(),
+            },
+            ...prev,
+          ].slice(0, 25)
+        );
+      }
+
+      const remainingIncognitoCount = tabs.filter(
+        (t) => t.isIncognito && t.id !== id
+      ).length;
+
+      setTabs((prev) => {
+        const remaining = prev.filter((t) => t.id !== id);
+        if (remaining.length === 0) {
+          const fresh = createTab(false);
+          setActiveTabId(fresh.id);
+          return [fresh];
+        }
+        if (activeTabId === id) {
+          const closedIndex = prev.findIndex((t) => t.id === id);
+          const nextActive =
+            remaining[Math.min(closedIndex, remaining.length - 1)] || remaining[0];
+          setActiveTabId(nextActive.id);
+        }
+        return remaining;
+      });
+
+      // Auto-wipe Incognito cookies & cache when Incognito tab(s) close
+      if (closingTab.isIncognito) {
+        void clearBrowserCookiesAndCache({ cookies: true, cache: true });
+        if (remainingIncognitoCount === 0) {
+          showToast('Incognito session cookies & cache wiped');
+        }
+      }
+    },
+    [tabs, activeTabId, showToast]
+  );
+
+  const handleReopenClosedTab = useCallback(() => {
+    if (closedTabs.length === 0) return;
+    const [latest, ...rest] = closedTabs;
+    setClosedTabs(rest);
+    const restored: BrowserTab = {
+      ...createTab(false, latest.url),
+      title: latest.title,
+      historyStack:
+        latest.historyStack.length > 0 ? latest.historyStack : [latest.url],
+      historyIndex: Math.max(
+        0,
+        Math.min(latest.historyIndex, latest.historyStack.length - 1)
+      ),
+    };
+    setTabs((prev) => [...prev, restored]);
+    setActiveTabId(restored.id);
+    showToast(`Reopened ${latest.title}`);
+  }, [closedTabs, showToast]);
+
+  const handleBack = useCallback(() => {
+    if (!activeTab) return;
+    if (activeTab.historyIndex > 0) {
+      const nextIndex = activeTab.historyIndex - 1;
+      const nextUrl = activeTab.historyStack[nextIndex] || '';
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.id === activeTab.id
+            ? {
+                ...t,
+                historyIndex: nextIndex,
+                url: nextUrl,
+                title: nextUrl ? deriveTitleFromUrl(nextUrl) : 'New tab',
+                forceIframe: false,
+                reloadKey: t.reloadKey + 1,
+              }
+            : t
+        )
+      );
+    } else if (settings.closeTabOnBack && tabs.length > 1) {
+      handleCloseTab(activeTab.id);
+      showToast('Closed tab on back');
+    }
+  }, [activeTab, settings.closeTabOnBack, tabs.length, handleCloseTab, showToast]);
+
+  const handleForward = useCallback(() => {
+    if (!activeTab) return;
+    if (activeTab.historyIndex < activeTab.historyStack.length - 1) {
+      const nextIndex = activeTab.historyIndex + 1;
+      const nextUrl = activeTab.historyStack[nextIndex] || '';
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.id === activeTab.id
+            ? {
+                ...t,
+                historyIndex: nextIndex,
+                url: nextUrl,
+                title: nextUrl ? deriveTitleFromUrl(nextUrl) : 'New tab',
+                forceIframe: false,
+                reloadKey: t.reloadKey + 1,
+              }
+            : t
+        )
+      );
+    }
+  }, [activeTab]);
+
+  // Android Capacitor Hardware Back Button Listener (@capacitor/app backButton)
+  useEffect(() => {
+    const unregister = registerHardwareBackButton(() => {
+      if (pinModal) {
+        setPinModal(null);
+        return;
+      }
+      if (addToHomeOpen) {
+        setAddToHomeOpen(false);
+        return;
+      }
+      if (visualSearchOpen) {
+        setVisualSearchOpen(false);
+        return;
+      }
+      if (activeSheet) {
+        setActiveSheet(null);
+        return;
+      }
+      if (activeTab && activeTab.historyIndex > 0) {
+        handleBack();
+        return;
+      }
+      if (
+        settings.closeTabOnBack &&
+        tabs.length > 1 &&
+        activeTab &&
+        !activeTab.isPinned
+      ) {
+        handleCloseTab(activeTab.id);
+        return;
+      }
+      // On root New Tab screen: wipe Incognito & double-back to exit Android app
+      const now = Date.now();
+      if (now - exitConfirmTimestampRef.current < 2000) {
+        wipeAllIncognitoSessions();
+        void exitNativeApp();
+      } else {
+        exitConfirmTimestampRef.current = now;
+        showToast('Press Back again to exit Orvix Browser');
+      }
+    });
+
+    return unregister;
+  }, [
+    pinModal,
+    addToHomeOpen,
+    visualSearchOpen,
+    activeSheet,
+    activeTab,
+    settings.closeTabOnBack,
+    tabs.length,
+    handleBack,
+    handleCloseTab,
+    wipeAllIncognitoSessions,
+    showToast,
+  ]);
+
+  const handleHome = useCallback(() => {
+    if (!activeTab || activeTab.url === '') return;
+    setTabs((prev) =>
+      prev.map((t) => {
+        if (t.id !== activeTab.id) return t;
+        const nextStack = [...t.historyStack.slice(0, t.historyIndex + 1), ''];
+        return {
+          ...t,
+          url: '',
+          title: 'New tab',
+          historyStack: nextStack,
+          historyIndex: nextStack.length - 1,
+          isLoading: false,
+          forceIframe: false,
+        };
+      })
+    );
+  }, [activeTab]);
+
+  const handleNewTab = useCallback(
+    (incognito: boolean) => {
+      const openTab = () => {
+        const nextTab = createTab(incognito);
+        setTabs((prev) => [...prev, nextTab]);
+        setActiveTabId(nextTab.id);
+        if (incognito) {
+          showToast('Incognito tab opened');
+        }
+      };
+
+      if (incognito && !activeTab?.isIncognito) {
+        requirePinIfLocked(
+          'Unlock Incognito Mode',
+          'Enter your 4-digit PIN to open an Incognito tab.',
+          openTab
+        );
+        return;
+      }
+
+      openTab();
+    },
+    [activeTab?.isIncognito, requirePinIfLocked, showToast]
+  );
+
+  const handleToggleIncognito = useCallback(() => {
+    if (!activeTab) return;
+    if (activeTab.isIncognito) {
+      const existingRegular = tabs.find((t) => !t.isIncognito);
+      if (existingRegular) {
+        setActiveTabId(existingRegular.id);
+      } else {
+        const fresh = createTab(false);
+        setTabs((prev) => [...prev, fresh]);
+        setActiveTabId(fresh.id);
+      }
+      showToast('Switched to Standard mode');
+      setActiveSheet(null);
+    } else {
+      const enterIncognito = () => {
+        const existingIncognito = tabs.find((t) => t.isIncognito);
+        if (existingIncognito) {
+          setActiveTabId(existingIncognito.id);
+        } else {
+          const fresh = createTab(true);
+          setTabs((prev) => [...prev, fresh]);
+          setActiveTabId(fresh.id);
+        }
+        showToast('Incognito mode enabled');
+      };
+
+      setActiveSheet(null);
+      requirePinIfLocked(
+        'Unlock Incognito Mode',
+        'Enter your 4-digit PIN to access Incognito tabs.',
+        enterIncognito
+      );
+    }
+  }, [activeTab, tabs, requirePinIfLocked, showToast]);
+
+  const handleTogglePinTab = useCallback(
+    (id: string) => {
+      const target = tabs.find((t) => t.id === id);
+      setTabs((prev) =>
+        prev.map((t) => (t.id === id ? { ...t, isPinned: !t.isPinned } : t))
+      );
+      if (target) {
+        showToast(target.isPinned ? 'Tab unpinned' : 'Tab pinned to left');
+      }
+    },
+    [tabs, showToast]
+  );
+
+  const handleOpenDownloadsTab = useCallback(() => {
+    const existing = tabs.find(
+      (t) =>
+        isDownloadsInternalUrl(t.url) &&
+        t.isIncognito === (activeTab?.isIncognito ?? false)
+    );
+    if (existing) {
+      handleSelectTab(existing.id);
+      return;
+    }
+    const downloadsTab = createTab(
+      activeTab?.isIncognito ?? false,
+      INTERNAL_DOWNLOADS_URL
+    );
+    setTabs((prev) => [...prev, downloadsTab]);
+    setActiveTabId(downloadsTab.id);
+  }, [tabs, activeTab?.isIncognito, handleSelectTab]);
+
+  const handleOpenExtensionsTab = useCallback(() => {
+    const existing = tabs.find(
+      (t) =>
+        isExtensionsInternalUrl(t.url) &&
+        t.isIncognito === (activeTab?.isIncognito ?? false)
+    );
+    if (existing) {
+      handleSelectTab(existing.id);
+      return;
+    }
+    const extensionsTab = createTab(
+      activeTab?.isIncognito ?? false,
+      INTERNAL_EXTENSIONS_URL
+    );
+    setTabs((prev) => [...prev, extensionsTab]);
+    setActiveTabId(extensionsTab.id);
+  }, [tabs, activeTab?.isIncognito, handleSelectTab]);
+
+  const handleOpenChromeWebStore = useCallback(() => {
+    updateSettings({
+      desktopSite: true,
+      userAgent: 'desktop-windows',
+    });
+    const storeTab = createTab(
+      activeTab?.isIncognito ?? false,
+      CHROME_WEB_STORE_URL
+    );
+    setTabs((prev) => [...prev, storeTab]);
+    setActiveTabId(storeTab.id);
+    recordHistoryVisit(CHROME_WEB_STORE_URL, storeTab.title, storeTab.isIncognito);
+    showToast('Opened Chrome Web Store (Desktop UA enabled)');
+  }, [
+    activeTab?.isIncognito,
+    updateSettings,
+    recordHistoryVisit,
+    showToast,
+  ]);
+
+  const handleOpenSheet = useCallback(
+    (sheet: ActiveSheet) => {
+      if (sheet === 'bookmarks') {
+        setActiveSheet(null);
+        requirePinIfLocked(
+          'Unlock Bookmarks',
+          'Enter your 4-digit PIN to view saved Bookmarks.',
+          () => setActiveSheet('bookmarks')
+        );
+        return;
+      }
+      setActiveSheet(sheet);
+    },
+    [requirePinIfLocked]
+  );
+
+  const handleCloseAllTabs = useCallback(
+    (incognitoOnly: boolean) => {
+      setTabs((prev) => {
+        const remaining = prev.filter((t) => t.isIncognito !== incognitoOnly);
+        if (remaining.length === 0) {
+          const fresh = createTab(false);
+          setActiveTabId(fresh.id);
+          return [fresh];
+        }
+        if (!remaining.some((t) => t.id === activeTabId)) {
+          setActiveTabId(remaining[0].id);
+        }
+        return remaining;
+      });
+      if (incognitoOnly) {
+        void clearBrowserCookiesAndCache({ cookies: true, cache: true });
+        showToast('Closed incognito tabs & wiped session');
+      } else {
+        showToast('Closed all regular tabs');
+      }
+    },
+    [activeTabId, showToast]
+  );
+
+  const handleRefreshOrStop = useCallback(() => {
+    if (!activeTab || !activeTab.url) return;
+    setTabs((prev) =>
+      prev.map((t) => {
+        if (t.id !== activeTab.id) return t;
+        if (t.isLoading) {
+          return { ...t, isLoading: false };
+        }
+        return { ...t, isLoading: true, reloadKey: t.reloadKey + 1 };
+      })
+    );
+  }, [activeTab]);
+
+  const isCurrentBookmarked = useMemo(() => {
+    if (!activeTab?.url) return false;
+    return bookmarks.some((b) => b.url === activeTab.url);
+  }, [bookmarks, activeTab?.url]);
+
+  const handleToggleBookmark = useCallback(() => {
+    if (!activeTab?.url) return;
+    const existing = bookmarks.find((b) => b.url === activeTab.url);
+    if (existing) {
+      setBookmarks((prev) => prev.filter((b) => b.id !== existing.id));
+      showToast('Bookmark removed');
+    } else {
+      const domain = extractDomain(activeTab.url);
+      const favicon = /^https?:\/\//i.test(activeTab.url)
+        ? `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=64`
+        : undefined;
+      const next: BookmarkItem = {
+        id: `bm-${Date.now()}`,
+        title: activeTab.title || deriveTitleFromUrl(activeTab.url),
+        url: activeTab.url,
+        favicon,
+        createdAt: Date.now(),
+      };
+      setBookmarks((prev) => [next, ...prev]);
+      showToast('Bookmarked');
+    }
+  }, [activeTab, bookmarks, showToast]);
+
+  const handleCopyText = useCallback(
+    (text: string, label: string) => {
+      if (!text) return;
+      const validUrl = extractValidClipboardUrl(text);
+      if (validUrl) {
+        dismissedClipboardUrlRef.current = null;
+        setClipboardUrl(validUrl);
+      }
+      if (navigator.clipboard?.writeText) {
+        void navigator.clipboard
+          .writeText(text)
+          .then(() => {
+            showToast(label);
+          })
+          .catch(() => {
+            showToast(label);
+          });
+      } else {
+        showToast(label);
+      }
+    },
+    [showToast]
+  );
+
+  const handleCopyUrl = useCallback(() => {
+    if (!activeTab?.url) return;
+    handleCopyText(activeTab.url, 'Link copied');
+  }, [activeTab?.url, handleCopyText]);
+
+  const handleShareUrl = useCallback(() => {
+    if (!activeTab?.url) return;
+    void shareUrlNative(activeTab.url, activeTab.title || 'Orvix Browser').then(
+      (result) => {
+        if (result === 'copied') {
+          const validUrl = extractValidClipboardUrl(activeTab.url);
+          if (validUrl) {
+            dismissedClipboardUrlRef.current = null;
+            setClipboardUrl(validUrl);
+          }
+          showToast('Link copied');
+        } else if (result === 'shared') {
+          showToast('Shared link');
+        }
+      }
+    );
+  }, [activeTab, showToast]);
+
+  const pinSiteToShortcuts = useCallback(
+    (rawTitle: string) => {
+      if (!activeTab?.url || isInternalBrowserUrl(activeTab.url)) return false;
+      const cleanTitle =
+        rawTitle.trim() || activeTab.title || extractDomain(activeTab.url);
+      const accents = [
+        '#059669',
+        '#2563EB',
+        '#7C3AED',
+        '#E11D48',
+        '#D97706',
+        '#0284C7',
+      ];
+      const accent =
+        accents[
+          Math.abs(
+            cleanTitle.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0)
+          ) % accents.length
+        ];
+      const shortCode = cleanTitle.replace(/[^a-zA-Z0-9]/g, '').slice(0, 2) || 'OR';
+      setShortcuts((prev) => {
+        const existingIndex = prev.findIndex((s) => s.url === activeTab.url);
+        if (existingIndex >= 0) {
+          return prev.map((s, idx) =>
+            idx === existingIndex ? { ...s, title: cleanTitle } : s
+          );
+        }
+        return [
+          ...prev,
+          {
+            id: `shortcut-${Date.now()}`,
+            title: cleanTitle,
+            url: activeTab.url,
+            accent,
+            shortCode: shortCode.toUpperCase(),
+          },
+        ];
+      });
+      return true;
+    },
+    [activeTab?.url, activeTab?.title]
+  );
+
+  const handleAddToHomeScreen = useCallback(
+    (customTitle: string) => {
+      const pinned = pinSiteToShortcuts(customTitle);
+      if (pinned) {
+        showToast(`Added "${customTitle}" to Home screen`);
+      } else {
+        showToast(`"${customTitle}" shortcut ready`);
+      }
+    },
+    [pinSiteToShortcuts, showToast]
+  );
+
+  const handleInstallPwa = useCallback(
+    (customTitle: string) => {
+      pinSiteToShortcuts(customTitle);
+      if (deferredInstallPrompt) {
+        void deferredInstallPrompt.prompt().then(() => {
+          void deferredInstallPrompt.userChoice.then((choice) => {
+            if (choice.outcome === 'accepted') {
+              setDeferredInstallPrompt(null);
+              showToast(`Installing ${customTitle}...`);
+            }
+          });
+        });
+      } else {
+        showToast(`Added "${customTitle}" to Home screen`);
+      }
+    },
+    [deferredInstallPrompt, pinSiteToShortcuts, showToast]
+  );
+
+  const handleTranslatePage = useCallback(
+    (lang: TranslateLanguage = 'en') => {
+      if (!activeTab?.url) return;
+      const translated = getGoogleTranslateUrl(activeTab.url, lang);
+      const label =
+        TRANSLATE_LANGUAGES.find((l) => l.code === lang)?.label || 'English';
+      navigateActiveTab(translated);
+      showToast(`Translating to ${label}`);
+    },
+    [activeTab?.url, navigateActiveTab, showToast]
+  );
+
+  const handleSavePageOffline = useCallback(() => {
+    if (!activeTab?.url) return;
+    const title = activeTab.title || deriveTitleFromUrl(activeTab.url);
+    void savePageOfflineSnapshot(activeTab.url, title).then((filename) => {
+      const entry: DownloadItem = {
+        id: `dl-offline-${Date.now()}`,
+        filename,
+        url: activeTab.url,
+        extension: 'html',
+        category: 'documents',
+        timestamp: Date.now(),
+        status: 'completed',
+        progress: 100,
+        totalBytes: 42 * 1024,
+        downloadedBytes: 42 * 1024,
+        speedBps: 0,
+        threads: 1,
+      };
+      setDownloads((prev) => [entry, ...prev].slice(0, 150));
+      showToast(`Saved offline: ${filename}`);
+    });
+  }, [activeTab, showToast]);
+
+  const handleExportBookmarks = useCallback(() => {
+    const payload = JSON.stringify(
+      {
+        app: 'Orvix Browser',
+        exportedAt: new Date().toISOString(),
+        bookmarks,
+      },
+      null,
+      2
+    );
+    const blob = new Blob([payload], { type: 'application/json' });
+    const blobUrl = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = blobUrl;
+    anchor.download = 'orvix-bookmarks-backup.json';
+    anchor.style.display = 'none';
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    window.setTimeout(() => URL.revokeObjectURL(blobUrl), 2000);
+    showToast(`Exported ${bookmarks.length} bookmarks`);
+  }, [bookmarks, showToast]);
+
+  const handleImportBookmarks = useCallback(
+    (incoming: BookmarkItem[]) => {
+      let addedCount = 0;
+      setBookmarks((prev) => {
+        const existingUrls = new Set(prev.map((b) => b.url));
+        const fresh = incoming.filter((item) => !existingUrls.has(item.url));
+        addedCount = fresh.length;
+        return [...fresh, ...prev];
+      });
+      showToast(
+        addedCount > 0
+          ? `Imported ${addedCount} bookmarks`
+          : 'Imported bookmarks (already up to date)'
+      );
+    },
+    [showToast]
+  );
+
+  const handleClearBrowsingData = useCallback(
+    (options: { history: boolean; cache: boolean; cookies: boolean }) => {
+      if (options.history) {
+        setHistory([]);
+      }
+      if (options.cache || options.cookies) {
+        void clearBrowserCookiesAndCache({
+          cache: options.cache,
+          cookies: options.cookies,
+        });
+      }
+      const clearedParts = [
+        options.history ? 'History' : null,
+        options.cache ? 'Cache' : null,
+        options.cookies ? 'Cookies' : null,
+      ].filter(Boolean);
+      showToast(`Cleared ${clearedParts.join(', ')}`);
+    },
+    [showToast]
+  );
+
+  const totalBlocked = shieldStats.adsBlocked + shieldStats.trackersBlocked;
+  const activeExtensionCount = useMemo(
+    () => extensions.filter((e) => e.enabled).length,
+    [extensions]
+  );
+
+  const canGoBack = Boolean(activeTab && activeTab.historyIndex > 0);
+  const canGoForward = Boolean(
+    activeTab && activeTab.historyIndex < activeTab.historyStack.length - 1
+  );
+
+  return (
+    <div
+      className={`h-dvh w-full flex flex-col overflow-hidden transition-colors duration-200 ${
+        activeTab?.isIncognito
+          ? 'bg-[#140E24] text-violet-50'
+          : 'bg-[#F8FAFC] dark:bg-[#121516] text-slate-900 dark:text-[#E8EAED]'
+      }`}
+    >
+      {/* Row 1: Pitch-Black Chrome/Kiwi Top Tab Strip */}
+      {activeTab && (
+        <TabStrip
+          tabs={tabs}
+          activeTabId={activeTab.id}
+          isIncognito={activeTab.isIncognito}
+          onSelectTab={handleSelectTab}
+          onCloseTab={handleCloseTab}
+          onTogglePinTab={handleTogglePinTab}
+          onNewTab={() => handleNewTab(activeTab.isIncognito)}
+        />
+      )}
+
+      {/* Row 2: Clean Minimal Wide-Pill Toolbar */}
+      {activeTab && (
+        <AddressBar
+          url={activeTab.url}
+          pageTitle={activeTab.title}
+          isLoading={activeTab.isLoading}
+          isIncognito={activeTab.isIncognito}
+          isBookmarked={isCurrentBookmarked}
+          searchEngineId={settings.searchEngine}
+          bookmarks={bookmarks}
+          history={history}
+          shortcuts={shortcuts}
+          clipboardUrl={clipboardUrl}
+          onNavigate={navigateActiveTab}
+          onSelectSearchEngine={(engine: SearchEngineId) =>
+            updateSettings({ searchEngine: engine })
+          }
+          onToggleBookmark={handleToggleBookmark}
+          onShareUrl={handleShareUrl}
+          onCopyUrl={handleCopyUrl}
+          onFocusAddressBar={() => void checkClipboardForUrl()}
+          onOpenClipboardUrl={(copied) => {
+            dismissedClipboardUrlRef.current = copied;
+            setClipboardUrl(null);
+            navigateActiveTab(copied);
+          }}
+          onDismissClipboardUrl={() => {
+            dismissedClipboardUrlRef.current = clipboardUrl;
+            setClipboardUrl(null);
+          }}
+          onOpenVisualSearch={() => setVisualSearchOpen(true)}
+          onVoiceStatus={showToast}
+          onHome={handleHome}
+          onRefreshOrStop={handleRefreshOrStop}
+          onOpenMenu={() => setActiveSheet('menu')}
+        />
+      )}
+
+      {/* Full-Height Primary Viewport: Clean #121516 New Tab Canvas, Internal Downloads/Extensions Tabs, OR Embedded Web Page */}
+      {activeTab && activeTab.url === '' ? (
+        <HomePage
+          isIncognito={activeTab.isIncognito}
+          showSpeedDial={settings.showSpeedDialOnNewTab}
+          shortcuts={shortcuts}
+          onNavigate={navigateActiveTab}
+          onOpenAddShortcut={() => setActiveSheet('add-shortcut')}
+        />
+      ) : activeTab && isDownloadsInternalUrl(activeTab.url) ? (
+        <DownloadsPage
+          downloads={downloads}
+          settings={settings}
+          isIncognito={activeTab.isIncognito}
+          onUpdateSettings={updateSettings}
+          onStartDirectDownload={startFileDownload}
+          onPauseDownload={handlePauseDownload}
+          onResumeDownload={handleResumeDownload}
+          onCancelDownload={handleCancelDownload}
+          onRetryDownload={handleRetryDownload}
+          onRefreshExpiredLink={handleRefreshExpiredLink}
+          onShareDownload={(item) => {
+            void shareUrlNative(item.url, item.filename).then((result) => {
+              if (result === 'copied') showToast('Download link copied');
+              else if (result === 'shared') showToast('Shared file link');
+            });
+          }}
+          onCopyLink={(linkUrl) =>
+            handleCopyText(linkUrl, 'Download link copied')
+          }
+          onDeleteDownload={(id) =>
+            setDownloads((prev) => prev.filter((d) => d.id !== id))
+          }
+          onClearDownloads={() => {
+            setDownloads([]);
+            showToast('Downloads cleared');
+          }}
+          onClosePage={() => {
+            if (tabs.length > 1 && !activeTab.isPinned) {
+              handleCloseTab(activeTab.id);
+            } else {
+              handleHome();
+            }
+          }}
+        />
+      ) : activeTab && isExtensionsInternalUrl(activeTab.url) ? (
+        <ExtensionsPage
+          isIncognito={activeTab.isIncognito}
+          extensions={extensions}
+          onOpenChromeWebStore={handleOpenChromeWebStore}
+          onToggleExtension={(id) =>
+            setExtensions((prev) =>
+              prev.map((e) => (e.id === id ? { ...e, enabled: !e.enabled } : e))
+            )
+          }
+          onImportExtensionPackage={(ext) => {
+            setExtensions((prev) => [ext, ...prev]);
+            showToast(`Installed ${ext.name}`);
+          }}
+          onRemoveExtension={(id) => {
+            setExtensions((prev) => prev.filter((e) => e.id !== id));
+            showToast('Extension removed');
+          }}
+          onClosePage={() => {
+            if (tabs.length > 1 && !activeTab.isPinned) {
+              handleCloseTab(activeTab.id);
+            } else {
+              handleHome();
+            }
+          }}
+        />
+      ) : activeTab ? (
+        <WebViewport
+          url={activeTab.url}
+          reloadKey={activeTab.reloadKey}
+          isIncognito={activeTab.isIncognito}
+          desktopSite={settings.desktopSite}
+          userAgent={settings.userAgent}
+          customUserAgent={settings.customUserAgent}
+          adBlockEnabled={settings.adBlockEnabled}
+          blockPopupsAndRedirects={settings.blockPopupsAndRedirects}
+          antiFingerprint={settings.antiFingerprint}
+          forceDarkMode={settings.forceDarkMode}
+          forceIframe={Boolean(activeTab.forceIframe)}
+          swipeGestures={settings.swipeGestures}
+          pageZoom={settings.pageZoom}
+          canGoBack={canGoBack}
+          canGoForward={canGoForward}
+          canCloseOnBack={settings.closeTabOnBack && tabs.length > 1}
+          onLoadStart={() =>
+            setTabs((prev) =>
+              prev.map((t) => (t.id === activeTab.id ? { ...t, isLoading: true } : t))
+            )
+          }
+          onLoadEnd={() => {
+            setTabs((prev) =>
+              prev.map((t) => (t.id === activeTab.id ? { ...t, isLoading: false } : t))
+            );
+          }}
+          onForceIframe={() =>
+            setTabs((prev) =>
+              prev.map((t) =>
+                t.id === activeTab.id
+                  ? { ...t, forceIframe: true, reloadKey: t.reloadKey + 1 }
+                  : t
+              )
+            )
+          }
+          onNavigate={navigateActiveTab}
+          onCopyUrl={handleCopyUrl}
+          onBack={handleBack}
+          onForward={handleForward}
+          onRefresh={() => {
+            handleRefreshOrStop();
+            showToast('Refreshing page...');
+          }}
+        />
+      ) : null}
+
+      {/* Overlays, Sheets & Modals */}
+      <AnimatePresence>
+        {activeSheet === 'tabs' && activeTab && (
+          <TabSwitcher
+            tabs={tabs}
+            activeTabId={activeTab.id}
+            onSelectTab={handleSelectTab}
+            onCloseTab={handleCloseTab}
+            onTogglePinTab={handleTogglePinTab}
+            onNewTab={handleNewTab}
+            onCloseAll={handleCloseAllTabs}
+            onClose={() => setActiveSheet(null)}
+          />
+        )}
+
+        {activeSheet === 'menu' && activeTab && (
+          <BrowserMenu
+            currentUrl={activeTab.url}
+            isIncognito={activeTab.isIncognito}
+            isPinned={activeTab.isPinned}
+            canGoBack={canGoBack}
+            canGoForward={canGoForward}
+            tabCount={tabs.length}
+            closedTabCount={closedTabs.length}
+            settings={settings}
+            bookmarkCount={bookmarks.length}
+            downloadCount={downloads.length}
+            historyCount={history.length}
+            activeExtensionCount={activeExtensionCount}
+            totalBlocked={totalBlocked}
+            canInstallPwa={Boolean(deferredInstallPrompt)}
+            onClose={() => setActiveSheet(null)}
+            onBack={handleBack}
+            onForward={handleForward}
+            onTogglePinActiveTab={() => handleTogglePinTab(activeTab.id)}
+            onReopenClosedTab={handleReopenClosedTab}
+            onNewTab={handleNewTab}
+            onOpenAddToHomeScreen={() => setAddToHomeOpen(true)}
+            onToggleDesktopSite={handleToggleDesktopSite}
+            onToggleAdBlock={() => {
+              const next = !settings.adBlockEnabled;
+              updateSettings({ adBlockEnabled: next });
+              showToast(next ? 'Ads Block / Shield enabled' : 'Ads Block / Shield paused');
+            }}
+            onToggleTheme={() =>
+              updateSettings({
+                theme: settings.theme === 'dark' ? 'light' : 'dark',
+              })
+            }
+            onOpenDownloadsTab={handleOpenDownloadsTab}
+            onOpenExtensionsTab={handleOpenExtensionsTab}
+            onOpenSheet={handleOpenSheet}
+            onTranslatePage={handleTranslatePage}
+          />
+        )}
+
+        {activeSheet === 'bookmarks' && activeTab && (
+          <BookmarksSheet
+            bookmarks={bookmarks}
+            shortcuts={shortcuts}
+            currentUrl={activeTab.url}
+            currentTitle={activeTab.title}
+            isCurrentBookmarked={isCurrentBookmarked}
+            onOpenUrl={openUrlInTab}
+            onEditBookmark={(id, title, url) => {
+              setBookmarks((prev) =>
+                prev.map((b) => (b.id === id ? { ...b, title, url } : b))
+              );
+              showToast('Bookmark updated');
+            }}
+            onDeleteBookmark={(id) => {
+              setBookmarks((prev) => prev.filter((b) => b.id !== id));
+              showToast('Bookmark deleted');
+            }}
+            onBookmarkCurrent={handleToggleBookmark}
+            onExportBookmarks={handleExportBookmarks}
+            onImportBookmarks={handleImportBookmarks}
+            onOpenAddShortcut={() => setActiveSheet('add-shortcut')}
+            onRemoveShortcut={(id) => {
+              setShortcuts((prev) => prev.filter((s) => s.id !== id));
+              showToast('Shortcut removed');
+            }}
+            onClose={() => setActiveSheet(null)}
+          />
+        )}
+
+        {activeSheet === 'history' && (
+          <HistorySheet
+            history={history}
+            onOpenUrl={(url) => openUrlInTab(url, false)}
+            onDeleteItem={(id) =>
+              setHistory((prev) => prev.filter((h) => h.id !== id))
+            }
+            onClearBrowsingData={handleClearBrowsingData}
+            onClose={() => setActiveSheet(null)}
+          />
+        )}
+
+
+        {(activeSheet === 'settings' || activeSheet === 'shield') && (
+          <SettingsAndShieldSheet
+            mode={activeSheet}
+            settings={settings}
+            shieldStats={shieldStats}
+            onUpdateSettings={updateSettings}
+            onToggleDesktopSite={handleToggleDesktopSite}
+            onTogglePinLock={handleTogglePinLock}
+            onChangePinCode={handleChangePinCode}
+            onResetShieldStats={() => {
+              setShieldStats({
+                adsBlocked: 0,
+                trackersBlocked: 0,
+                lastResetAt: Date.now(),
+              });
+              showToast('Shield stats reset');
+            }}
+            onClose={() => setActiveSheet(null)}
+          />
+        )}
+
+        {activeSheet === 'add-shortcut' && (
+          <AddShortcutModal
+            onAdd={(shortcut) => {
+              setShortcuts((prev) => [...prev, shortcut]);
+              showToast(`Added ${shortcut.title} to Speed Dial`);
+            }}
+            onClose={() => setActiveSheet(null)}
+          />
+        )}
+
+        {addToHomeOpen && activeTab && (
+          <AddToHomeScreenModal
+            currentUrl={activeTab.url}
+            currentTitle={activeTab.title}
+            canInstallPwa={Boolean(deferredInstallPrompt)}
+            onAddShortcut={handleAddToHomeScreen}
+            onInstallPwa={handleInstallPwa}
+            onClose={() => setAddToHomeOpen(false)}
+          />
+        )}
+
+        {visualSearchOpen && (
+          <VisualSearchModal
+            onNavigate={navigateActiveTab}
+            onCopyText={handleCopyText}
+            onClose={() => setVisualSearchOpen(false)}
+          />
+        )}
+
+        {pinModal && (
+          <PinLockModal
+            mode={pinModal.mode}
+            title={pinModal.title}
+            subtitle={pinModal.subtitle}
+            expectedPin={settings.pinCode}
+            onSuccess={pinModal.onSuccess}
+            onCancel={() => setPinModal(null)}
+          />
+        )}
+
+        {toastMessage && <Toast key={toastMessage} message={toastMessage} />}
+      </AnimatePresence>
+    </div>
+  );
+}

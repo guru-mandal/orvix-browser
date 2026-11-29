@@ -1,0 +1,876 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ExternalLink,
+  Monitor,
+  Shield,
+  Copy,
+  RefreshCw,
+  Globe,
+  Smartphone,
+  ArrowLeft,
+  ArrowRight,
+  X,
+} from 'lucide-react';
+import {
+  EMBED_FRIENDLY_SAMPLES,
+  USER_AGENT_PROFILES,
+  extractDomain,
+  getActiveUserAgentString,
+  isLikelyIframeBlocked,
+} from '../constants/browser';
+import {
+  getRuntimePlatform,
+  isCapacitorNative,
+  openInNativeBrowser,
+} from '../services/capacitorBridge';
+import {
+  COSMETIC_ADBLOCK_CSS,
+  buildShieldInjectionScript,
+} from '../services/adBlockEngine';
+import { UserAgentProfile } from '../types/browser';
+
+interface WebViewportProps {
+  url: string;
+  reloadKey: number;
+  isIncognito: boolean;
+  desktopSite: boolean;
+  userAgent: UserAgentProfile;
+  customUserAgent: string;
+  adBlockEnabled: boolean;
+  blockPopupsAndRedirects: boolean;
+  antiFingerprint: boolean;
+  forceDarkMode: boolean;
+  forceIframe: boolean;
+  swipeGestures: boolean;
+  pageZoom: number;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  canCloseOnBack?: boolean;
+  onLoadStart: () => void;
+  onLoadEnd: () => void;
+  onForceIframe: () => void;
+  onNavigate: (url: string) => void;
+  onCopyUrl: () => void;
+  onBack: () => void;
+  onForward: () => void;
+  onRefresh: () => void;
+}
+
+type SwipeSide = 'left' | 'right';
+
+interface ActiveSwipeState {
+  side: SwipeSide;
+  progress: number;
+  pullPx: number;
+  anchorY: number;
+  ready: boolean;
+}
+
+interface GestureSession {
+  pointerId: number;
+  side: SwipeSide;
+  startX: number;
+  startY: number;
+  lockedHorizontal: boolean;
+  vibratedReady: boolean;
+}
+
+interface PullRefreshSession {
+  pointerId: number;
+  startX: number;
+  startY: number;
+  lockedVertical: boolean;
+  vibratedReady: boolean;
+}
+
+const SWIPE_TRIGGER_PX = 72;
+const SWIPE_MAX_VISUAL_PX = 96;
+const HORIZONTAL_LOCK_PX = 10;
+const EDGE_ZONE_PX = 36;
+const PULL_REFRESH_TRIGGER_PX = 68;
+const PULL_REFRESH_MAX_PX = 92;
+
+function computeElasticPull(rawDistance: number): number {
+  if (rawDistance <= 0) return 0;
+  if (rawDistance <= SWIPE_TRIGGER_PX) {
+    return rawDistance * 0.85;
+  }
+  const excess = rawDistance - SWIPE_TRIGGER_PX;
+  const damped = SWIPE_TRIGGER_PX * 0.85 + Math.sqrt(excess) * 4.2;
+  return Math.min(damped, SWIPE_MAX_VISUAL_PX);
+}
+
+export const WebViewport: React.FC<WebViewportProps> = ({
+  url,
+  reloadKey,
+  isIncognito,
+  desktopSite,
+  userAgent,
+  customUserAgent,
+  adBlockEnabled,
+  blockPopupsAndRedirects,
+  antiFingerprint,
+  forceDarkMode,
+  forceIframe,
+  swipeGestures,
+  pageZoom,
+  canGoBack,
+  canGoForward,
+  canCloseOnBack = false,
+  onLoadStart,
+  onLoadEnd,
+  onForceIframe,
+  onNavigate,
+  onCopyUrl,
+  onBack,
+  onForward,
+  onRefresh,
+}) => {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+  const gestureRef = useRef<GestureSession | null>(null);
+  const pullSessionRef = useRef<PullRefreshSession | null>(null);
+  const [containerWidth, setContainerWidth] = useState<number>(390);
+  const [containerHeight, setContainerHeight] = useState<number>(640);
+  const [activeSwipe, setActiveSwipe] = useState<ActiveSwipeState | null>(null);
+  const [pullOffsetPx, setPullOffsetPx] = useState<number>(0);
+  const [pullReady, setPullReady] = useState<boolean>(false);
+
+  const isNative = isCapacitorNative();
+  const runtimePlatform = getRuntimePlatform();
+  const blockedInWebPreview = !isNative && !forceIframe && isLikelyIframeBlocked(url);
+
+  const leftEdgeEnabled = swipeGestures && (canGoBack || canCloseOnBack);
+  const rightEdgeEnabled = swipeGestures && canGoForward;
+  const isClosingTabGesture = !canGoBack && canCloseOnBack;
+
+  const activeUaInfo = USER_AGENT_PROFILES[userAgent];
+  const activeUaString = getActiveUserAgentString(userAgent, customUserAgent);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const updateSize = () => {
+      setContainerWidth(el.clientWidth || 390);
+      setContainerHeight(el.clientHeight || 640);
+    };
+    updateSize();
+    const observer = new ResizeObserver(updateSize);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    gestureRef.current = null;
+    pullSessionRef.current = null;
+    setActiveSwipe(null);
+    setPullOffsetPx(0);
+    setPullReady(false);
+
+    if (!blockedInWebPreview) {
+      onLoadStart();
+      const fallbackTimer = window.setTimeout(() => {
+        onLoadEnd();
+      }, 4500);
+      return () => window.clearTimeout(fallbackTimer);
+    } else {
+      onLoadEnd();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [url, reloadKey, blockedInWebPreview]);
+
+  const cancelGesture = useCallback(() => {
+    gestureRef.current = null;
+    setActiveSwipe(null);
+  }, []);
+
+  const beginEdgeGesture = useCallback(
+    (side: SwipeSide, e: React.PointerEvent<HTMLElement>) => {
+      if (!swipeGestures) return;
+      if (side === 'left' && !leftEdgeEnabled) return;
+      if (side === 'right' && !rightEdgeEnabled) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+      const rect = containerRef.current?.getBoundingClientRect();
+      const relY = rect ? e.clientY - rect.top : containerHeight / 2;
+      const clampedY = Math.max(64, Math.min(containerHeight - 64, relY));
+
+      gestureRef.current = {
+        pointerId: e.pointerId,
+        side,
+        startX: e.clientX,
+        startY: e.clientY,
+        lockedHorizontal: false,
+        vibratedReady: false,
+      };
+
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore if capture unsupported
+      }
+
+      setActiveSwipe({
+        side,
+        progress: 0,
+        pullPx: 0,
+        anchorY: clampedY,
+        ready: false,
+      });
+    },
+    [swipeGestures, leftEdgeEnabled, rightEdgeEnabled, containerHeight]
+  );
+
+  const handleContainerPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!swipeGestures || gestureRef.current) return;
+      const rect = containerRef.current?.getBoundingClientRect();
+      if (!rect) return;
+
+      const localX = e.clientX - rect.left;
+      if (localX <= EDGE_ZONE_PX && leftEdgeEnabled) {
+        beginEdgeGesture('left', e);
+      } else if (localX >= rect.width - EDGE_ZONE_PX && rightEdgeEnabled) {
+        beginEdgeGesture('right', e);
+      }
+    },
+    [swipeGestures, leftEdgeEnabled, rightEdgeEnabled, beginEdgeGesture]
+  );
+
+  const handlePointerMove = useCallback(
+    (e: React.PointerEvent<HTMLElement>) => {
+      const session = gestureRef.current;
+      if (!session || session.pointerId !== e.pointerId) return;
+
+      const rawDx =
+        session.side === 'left'
+          ? e.clientX - session.startX
+          : session.startX - e.clientX;
+      const absDy = Math.abs(e.clientY - session.startY);
+
+      if (!session.lockedHorizontal) {
+        if (absDy > 14 && absDy > Math.max(0, rawDx) * 1.35) {
+          cancelGesture();
+          return;
+        }
+        if (rawDx >= HORIZONTAL_LOCK_PX) {
+          session.lockedHorizontal = true;
+        } else {
+          return;
+        }
+      }
+
+      const clampedDx = Math.max(0, rawDx);
+      const progress = Math.min(1, clampedDx / SWIPE_TRIGGER_PX);
+      const ready = clampedDx >= SWIPE_TRIGGER_PX;
+      const pullPx = computeElasticPull(clampedDx);
+
+      if (ready && !session.vibratedReady) {
+        session.vibratedReady = true;
+        if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+          try {
+            navigator.vibrate(10);
+          } catch {
+            // Haptics unavailable
+          }
+        }
+      } else if (!ready && session.vibratedReady) {
+        session.vibratedReady = false;
+      }
+
+      const rect = containerRef.current?.getBoundingClientRect();
+      const relY = rect ? e.clientY - rect.top : containerHeight / 2;
+      const clampedY = Math.max(64, Math.min(containerHeight - 64, relY));
+
+      setActiveSwipe({
+        side: session.side,
+        progress,
+        pullPx,
+        anchorY: clampedY,
+        ready,
+      });
+    },
+    [cancelGesture, containerHeight]
+  );
+
+  const finishEdgeGesture = useCallback(
+    (e: React.PointerEvent<HTMLElement>) => {
+      const session = gestureRef.current;
+      if (!session || session.pointerId !== e.pointerId) return;
+
+      const rawDx =
+        session.side === 'left'
+          ? e.clientX - session.startX
+          : session.startX - e.clientX;
+      const shouldTrigger = session.lockedHorizontal && rawDx >= SWIPE_TRIGGER_PX;
+      const side = session.side;
+
+      try {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // Safe cleanup
+      }
+
+      gestureRef.current = null;
+      setActiveSwipe(null);
+
+      if (shouldTrigger) {
+        if (side === 'left') {
+          onBack();
+        } else {
+          onForward();
+        }
+      }
+    },
+    [onBack, onForward]
+  );
+
+  // Pull-to-Refresh gesture handlers (works over cross-origin iframe via top edge rail + container top)
+  const cancelPullRefresh = useCallback(() => {
+    pullSessionRef.current = null;
+    setPullOffsetPx(0);
+    setPullReady(false);
+  }, []);
+
+  const beginPullRefresh = useCallback((e: React.PointerEvent<HTMLElement>) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (gestureRef.current) return;
+    pullSessionRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      lockedVertical: false,
+      vibratedReady: false,
+    };
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore if pointer capture is unsupported
+    }
+  }, []);
+
+  const movePullRefresh = useCallback(
+    (e: React.PointerEvent<HTMLElement>) => {
+      const session = pullSessionRef.current;
+      if (!session || session.pointerId !== e.pointerId) return;
+
+      const rawDy = e.clientY - session.startY;
+      const absDx = Math.abs(e.clientX - session.startX);
+
+      if (!session.lockedVertical) {
+        if (absDx > 16 && absDx > Math.max(0, rawDy) * 1.25) {
+          cancelPullRefresh();
+          return;
+        }
+        if (rawDy >= 10) {
+          session.lockedVertical = true;
+        } else {
+          return;
+        }
+      }
+
+      const clampedDy = Math.max(0, rawDy);
+      const damped =
+        clampedDy <= PULL_REFRESH_TRIGGER_PX
+          ? clampedDy * 0.85
+          : Math.min(
+              PULL_REFRESH_MAX_PX,
+              PULL_REFRESH_TRIGGER_PX * 0.85 +
+                Math.sqrt(clampedDy - PULL_REFRESH_TRIGGER_PX) * 4
+            );
+      const ready = clampedDy >= PULL_REFRESH_TRIGGER_PX;
+
+      if (ready && !session.vibratedReady) {
+        session.vibratedReady = true;
+        if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+          try {
+            navigator.vibrate(10);
+          } catch {
+            // Haptics unavailable
+          }
+        }
+      } else if (!ready && session.vibratedReady) {
+        session.vibratedReady = false;
+      }
+
+      setPullOffsetPx(damped);
+      setPullReady(ready);
+    },
+    [cancelPullRefresh]
+  );
+
+  const finishPullRefresh = useCallback(
+    (e: React.PointerEvent<HTMLElement>) => {
+      const session = pullSessionRef.current;
+      if (!session || session.pointerId !== e.pointerId) return;
+      const rawDy = e.clientY - session.startY;
+      const shouldRefresh =
+        session.lockedVertical && rawDy >= PULL_REFRESH_TRIGGER_PX;
+
+      try {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // Safe cleanup
+      }
+
+      pullSessionRef.current = null;
+      setPullOffsetPx(0);
+      setPullReady(false);
+
+      if (shouldRefresh) {
+        onRefresh();
+      }
+    },
+    [onRefresh]
+  );
+
+  const handleNativeOpen = async () => {
+    await openInNativeBrowser(url, isIncognito ? '#221A3B' : '#1e2124');
+  };
+
+  const domain = extractDomain(url);
+  const desktopVirtualWidth = 1280;
+  const desktopScale =
+    desktopSite && containerWidth < desktopVirtualWidth
+      ? containerWidth / desktopVirtualWidth
+      : 1;
+  const zoomScale = Math.max(0.5, Math.min(2, pageZoom / 100));
+  const effectiveScale = desktopSite ? desktopScale * zoomScale : zoomScale;
+  const isScaled = desktopSite || pageZoom !== 100;
+
+  // Strict Sandbox: when Ads Block / Shield is ON, omit allow-popups & allow-top-navigation
+  // so embedded pages cannot open pop-unders or force auto-redirects
+  const blockPopups = adBlockEnabled || blockPopupsAndRedirects;
+  const iframeSandbox = blockPopups
+    ? 'allow-scripts allow-same-origin allow-forms allow-presentation'
+    : 'allow-scripts allow-same-origin allow-forms allow-popups allow-presentation';
+
+  const injectShieldIntoAccessibleFrame = useCallback(() => {
+    if (!adBlockEnabled) return;
+    const frame = iframeRef.current;
+    if (!frame) return;
+    try {
+      const doc = frame.contentDocument;
+      if (!doc) return;
+      if (!doc.getElementById('orvix-shield-css')) {
+        const style = doc.createElement('style');
+        style.id = 'orvix-shield-css';
+        style.textContent = COSMETIC_ADBLOCK_CSS;
+        (doc.head || doc.documentElement)?.appendChild(style);
+      }
+      if (!doc.getElementById('orvix-shield-script')) {
+        const script = doc.createElement('script');
+        script.id = 'orvix-shield-script';
+        script.textContent = buildShieldInjectionScript();
+        (doc.head || doc.documentElement)?.appendChild(script);
+      }
+    } catch {
+      // Cross-origin frame: sandbox + native Capacitor WebView injection enforce full protection
+    }
+  }, [adBlockEnabled]);
+
+  const renderPullToRefreshLayer = () => (
+    <>
+      <div
+        aria-hidden="true"
+        onPointerDown={beginPullRefresh}
+        onPointerMove={movePullRefresh}
+        onPointerUp={finishPullRefresh}
+        onPointerCancel={cancelPullRefresh}
+        style={{ touchAction: 'pan-x' }}
+        className="absolute inset-x-8 top-0 h-7 z-20 select-none"
+      />
+
+      {pullOffsetPx > 6 && (
+        <div
+          role="status"
+          aria-live="polite"
+          aria-label={pullReady ? 'Release to refresh page' : 'Pull down to refresh'}
+          className={`pointer-events-none absolute top-0 left-1/2 z-30 flex items-center justify-center w-10 h-10 rounded-full border shadow-lg backdrop-blur-md transition-colors ${
+            pullReady
+              ? isIncognito
+                ? 'bg-violet-600 text-white border-violet-300/60'
+                : 'bg-emerald-600 text-white border-emerald-300/60'
+              : 'bg-white/95 dark:bg-[#1e2124]/95 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-white/15'
+          }`}
+          style={{
+            transform: `translate3d(-50%, ${pullOffsetPx - 28}px, 0) scale(${
+              pullReady ? 1.05 : 0.92
+            })`,
+            opacity: Math.min(1, pullOffsetPx / 32),
+          }}
+        >
+          <RefreshCw
+            className="w-[18px] h-[18px]"
+            style={{
+              transform: `rotate(${Math.round(pullOffsetPx * 3.2)}deg)`,
+            }}
+          />
+        </div>
+      )}
+    </>
+  );
+
+  const renderEdgeSwipeLayer = () => {
+    if (!swipeGestures) return null;
+
+    const ringRadius = 19;
+    const ringCircumference = 2 * Math.PI * ringRadius;
+    const dashOffset = activeSwipe
+      ? ringCircumference * (1 - activeSwipe.progress)
+      : ringCircumference;
+
+    const puckActiveClasses =
+      activeSwipe?.side === 'left' && isClosingTabGesture
+        ? 'bg-rose-600 text-white border-rose-400/60 shadow-rose-950/40'
+        : isIncognito
+        ? 'bg-violet-600 text-white border-violet-300/60 shadow-violet-950/50'
+        : 'bg-emerald-600 text-white border-emerald-300/60 shadow-emerald-950/40';
+
+    const puckIdleClasses = isIncognito
+      ? 'bg-[#22193B]/95 text-violet-200 border-[#3B2D61] shadow-black/40'
+      : 'bg-white/95 dark:bg-[#1e2124]/95 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-white/15 shadow-black/20';
+
+    return (
+      <>
+        {activeSwipe && activeSwipe.pullPx > 0 && (
+          <div
+            aria-hidden="true"
+            className="absolute inset-0 z-10 pointer-events-auto"
+          />
+        )}
+
+        {leftEdgeEnabled && (
+          <div
+            aria-hidden="true"
+            onPointerDown={(e) => beginEdgeGesture('left', e)}
+            onPointerMove={handlePointerMove}
+            onPointerUp={finishEdgeGesture}
+            onPointerCancel={cancelGesture}
+            style={{ touchAction: 'pan-y' }}
+            className="absolute inset-y-0 left-0 w-6 sm:w-7 z-20 cursor-grab active:cursor-grabbing select-none"
+          />
+        )}
+
+        {rightEdgeEnabled && (
+          <div
+            aria-hidden="true"
+            onPointerDown={(e) => beginEdgeGesture('right', e)}
+            onPointerMove={handlePointerMove}
+            onPointerUp={finishEdgeGesture}
+            onPointerCancel={cancelGesture}
+            style={{ touchAction: 'pan-y' }}
+            className="absolute inset-y-0 right-0 w-6 sm:w-7 z-20 cursor-grab active:cursor-grabbing select-none"
+          />
+        )}
+
+        {activeSwipe && activeSwipe.pullPx > 4 && (
+          <>
+            <div
+              aria-hidden="true"
+              className={`pointer-events-none absolute inset-y-0 z-20 w-16 transition-opacity duration-100 ${
+                activeSwipe.side === 'left'
+                  ? 'left-0 bg-gradient-to-r'
+                  : 'right-0 bg-gradient-to-l'
+              } ${
+                activeSwipe.side === 'left' && isClosingTabGesture
+                  ? 'from-rose-500/18 to-transparent'
+                  : isIncognito
+                  ? 'from-violet-500/20 to-transparent'
+                  : 'from-emerald-500/18 to-transparent'
+              }`}
+              style={{ opacity: Math.min(1, activeSwipe.progress * 1.1) }}
+            />
+
+            <div
+              role="status"
+              aria-live="polite"
+              aria-label={
+                activeSwipe.side === 'left'
+                  ? isClosingTabGesture
+                    ? 'Release to close tab'
+                    : 'Release to go back'
+                  : 'Release to go forward'
+              }
+              className={`pointer-events-none absolute z-30 flex items-center justify-center w-11 h-11 rounded-full border shadow-lg backdrop-blur-md transition-colors duration-150 ${
+                activeSwipe.ready ? puckActiveClasses : puckIdleClasses
+              }`}
+              style={{
+                top: `${activeSwipe.anchorY - 22}px`,
+                left: activeSwipe.side === 'left' ? '-22px' : undefined,
+                right: activeSwipe.side === 'right' ? '-22px' : undefined,
+                opacity: Math.min(1, 0.25 + activeSwipe.progress * 0.9),
+                transform: `translate3d(${
+                  activeSwipe.side === 'left'
+                    ? activeSwipe.pullPx
+                    : -activeSwipe.pullPx
+                }px, 0, 0) scale(${
+                  activeSwipe.ready ? 1.08 : 0.88 + activeSwipe.progress * 0.12
+                })`,
+              }}
+            >
+              <svg
+                className="absolute inset-0 w-full h-full -rotate-90"
+                viewBox="0 0 44 44"
+                aria-hidden="true"
+              >
+                <circle
+                  cx="22"
+                  cy="22"
+                  r={ringRadius}
+                  fill="none"
+                  stroke="currentColor"
+                  strokeOpacity={activeSwipe.ready ? 0.35 : 0.28}
+                  strokeWidth="2.2"
+                  strokeDasharray={ringCircumference}
+                  strokeDashoffset={dashOffset}
+                  strokeLinecap="round"
+                />
+              </svg>
+
+              {activeSwipe.side === 'left' ? (
+                isClosingTabGesture ? (
+                  <X className="w-[18px] h-[18px] relative z-10" />
+                ) : (
+                  <ArrowLeft className="w-[18px] h-[18px] relative z-10" />
+                )
+              ) : (
+                <ArrowRight className="w-[18px] h-[18px] relative z-10" />
+              )}
+            </div>
+          </>
+        )}
+      </>
+    );
+  };
+
+  if (blockedInWebPreview) {
+    return (
+      <div
+        ref={containerRef}
+        onPointerDown={(e) => {
+          handleContainerPointerDown(e);
+          if (
+            !gestureRef.current &&
+            containerRef.current &&
+            containerRef.current.scrollTop <= 0
+          ) {
+            beginPullRefresh(e);
+          }
+        }}
+        onPointerMove={(e) => {
+          handlePointerMove(e);
+          movePullRefresh(e);
+        }}
+        onPointerUp={(e) => {
+          finishEdgeGesture(e);
+          finishPullRefresh(e);
+        }}
+        onPointerCancel={() => {
+          cancelGesture();
+          cancelPullRefresh();
+        }}
+        className={`relative flex-1 flex flex-col items-center justify-center p-5 sm:p-8 overflow-y-auto ${
+          isIncognito
+            ? 'bg-[#140E24] text-violet-50'
+            : 'bg-[#F8FAFC] dark:bg-[#121516] text-slate-900 dark:text-[#E8EAED]'
+        }`}
+      >
+        {renderPullToRefreshLayer()}
+        {renderEdgeSwipeLayer()}
+
+        <div
+          className={`w-full max-w-lg rounded-3xl border p-6 sm:p-7 ${
+            isIncognito
+              ? 'bg-[#211938] border-[#382B5E]'
+              : 'bg-white dark:bg-[#1e2124] border-slate-200 dark:border-white/10'
+          }`}
+          style={
+            pageZoom !== 100
+              ? {
+                  transform: `scale(${zoomScale})`,
+                  transformOrigin: 'center center',
+                }
+              : undefined
+          }
+        >
+          <div className="flex items-start gap-3.5 mb-4">
+            <div
+              className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${
+                isIncognito
+                  ? 'bg-violet-500/20 text-violet-300'
+                  : 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
+              }`}
+            >
+              <Globe className="w-5 h-5" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <h2 className="font-display text-lg font-bold tracking-tight truncate">
+                {domain}
+              </h2>
+              <p className="font-mono text-xs text-slate-500 dark:text-[#9AA0A6] truncate mt-0.5">
+                {url}
+              </p>
+            </div>
+          </div>
+
+          <p className="text-sm leading-relaxed text-slate-600 dark:text-[#BDC1C6] mb-5">
+            This site blocks embedded web iframes via X-Frame-Options or CSP headers in browser preview mode. When wrapped in Capacitor for Android APK, Orvix Browser loads it directly inside the native Android WebView without restriction.
+          </p>
+
+          {/* Clean unboxed runtime metadata */}
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 dark:text-[#9AA0A6] pb-5 mb-5 border-b border-slate-200/80 dark:border-white/10">
+            <span className="inline-flex items-center gap-1">
+              {userAgent === 'desktop-windows' ? (
+                <Monitor className="w-3.5 h-3.5 text-emerald-500" />
+              ) : (
+                <Smartphone className="w-3.5 h-3.5 text-slate-400" />
+              )}
+              {activeUaInfo.shortLabel}
+            </span>
+            <span aria-hidden="true">·</span>
+            <span className="inline-flex items-center gap-1">
+              <Shield className="w-3.5 h-3.5 text-emerald-500" />
+              {adBlockEnabled ? '1DM+ Shield On' : 'Shield Off'}
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
+              Runtime:{' '}
+              {runtimePlatform === 'web' ? 'Web Preview' : 'Capacitor Native'}
+            </span>
+          </div>
+
+          <div className="flex flex-col sm:flex-row gap-2.5">
+            <a
+              href={url}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => {
+                if (isNative) {
+                  void handleNativeOpen();
+                }
+              }}
+              className={`flex-1 inline-flex items-center justify-center gap-2 h-11 px-4 rounded-xl text-sm font-semibold text-white transition-all active:scale-[0.98] whitespace-nowrap ${
+                isIncognito
+                  ? 'bg-violet-600 hover:bg-violet-500'
+                  : 'bg-emerald-600 hover:bg-emerald-500'
+              }`}
+            >
+              <ExternalLink className="w-4 h-4" />
+              <span>Open Externally</span>
+            </a>
+
+            <button
+              type="button"
+              onClick={onForceIframe}
+              className={`inline-flex items-center justify-center gap-2 h-11 px-4 rounded-xl text-sm font-medium border transition-all active:scale-[0.98] whitespace-nowrap ${
+                isIncognito
+                  ? 'border-[#3E2F66] text-violet-200 hover:bg-white/5'
+                  : 'border-slate-200 dark:border-white/15 text-slate-700 dark:text-[#E8EAED] hover:bg-slate-100 dark:hover:bg-white/10'
+              }`}
+            >
+              <RefreshCw className="w-4 h-4" />
+              <span>Try Embed</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onCopyUrl}
+              aria-label="Copy URL"
+              className={`inline-flex items-center justify-center h-11 w-full sm:w-11 rounded-xl border transition-all active:scale-[0.98] ${
+                isIncognito
+                  ? 'border-[#3E2F66] text-violet-200 hover:bg-white/5'
+                  : 'border-slate-200 dark:border-white/15 text-slate-700 dark:text-[#E8EAED] hover:bg-slate-100 dark:hover:bg-white/10'
+              }`}
+            >
+              <Copy className="w-4 h-4" />
+              <span className="sm:hidden ml-2 text-sm font-medium">Copy URL</span>
+            </button>
+          </div>
+
+          <p className="mt-4 font-mono text-[11px] text-slate-400 dark:text-[#9AA0A6]/75 truncate">
+            UA: {activeUaString}
+          </p>
+
+          <div className="mt-5 pt-4 border-t border-slate-200/70 dark:border-white/10 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 dark:text-[#9AA0A6]">
+            <span>Or test live embed:</span>
+            {EMBED_FRIENDLY_SAMPLES.map((sample, idx) => (
+              <React.Fragment key={sample.url}>
+                {idx > 0 && <span aria-hidden="true">·</span>}
+                <button
+                  type="button"
+                  onClick={() => onNavigate(sample.url)}
+                  className="font-medium text-emerald-600 dark:text-emerald-400 hover:underline"
+                >
+                  {sample.title}
+                </button>
+              </React.Fragment>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      ref={containerRef}
+      onPointerDown={handleContainerPointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={finishEdgeGesture}
+      onPointerCancel={cancelGesture}
+      className="relative flex-1 flex flex-col overflow-hidden bg-white dark:bg-[#121516]"
+    >
+      {renderPullToRefreshLayer()}
+      {renderEdgeSwipeLayer()}
+
+      <div className="relative flex-1 w-full overflow-auto">
+        <iframe
+          ref={iframeRef}
+          key={`${url}-${reloadKey}-${blockPopups ? 'shield' : 'open'}-${
+            antiFingerprint ? 'noref' : 'ref'
+          }`}
+          src={url}
+          title={domain}
+          onLoad={() => {
+            injectShieldIntoAccessibleFrame();
+            onLoadEnd();
+          }}
+          onError={() => {
+            onLoadEnd();
+          }}
+          sandbox={iframeSandbox}
+          referrerPolicy={
+            antiFingerprint ? 'no-referrer' : 'strict-origin-when-cross-origin'
+          }
+          className="border-0 bg-white block"
+          style={
+            isScaled
+              ? {
+                  width: desktopSite
+                    ? `${desktopVirtualWidth}px`
+                    : `${Math.round(100 / zoomScale)}%`,
+                  height: `${Math.round(100 / effectiveScale)}%`,
+                  transform: `scale(${effectiveScale})`,
+                  transformOrigin: 'top left',
+                  filter: forceDarkMode
+                    ? 'invert(0.9) hue-rotate(180deg)'
+                    : undefined,
+                }
+              : {
+                  width: '100%',
+                  height: '100%',
+                  filter: forceDarkMode
+                    ? 'invert(0.9) hue-rotate(180deg)'
+                    : undefined,
+                }
+          }
+        />
+      </div>
+    </div>
+  );
+};

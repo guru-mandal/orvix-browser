@@ -1,0 +1,649 @@
+import {
+  SitePermissions,
+  UserAgentProfile,
+} from '../types/browser';
+import {
+  USER_AGENT_PROFILES,
+  getActiveUserAgentString,
+} from '../constants/browser';
+import {
+  AD_TRACKER_NETWORK_DOMAINS,
+  COSMETIC_ADBLOCK_CSS,
+  SUSPICIOUS_REDIRECT_DOMAINS,
+  buildShieldInjectionScript,
+  normalizeDomainToken,
+} from './adBlockEngine';
+
+/**
+ * Capacitor Android Native & WebView Bridge
+ *
+ * Keeps Orvix Browser 100% functional in standard web preview while cleanly
+ * wiring `@capacitor/app` hardware back button, external intent deep-links,
+ * native downloads, user-agent switching, force-dark CSS injection, site
+ * permissions, and cookie/cache clearing when packaged as an Android APK.
+ */
+
+interface CapacitorListenerHandle {
+  remove: () => Promise<void> | void;
+}
+
+interface CapacitorWindow extends Window {
+  Capacitor?: {
+    isNativePlatform?: () => boolean;
+    getPlatform?: () => string;
+    Plugins?: {
+      App?: {
+        addListener: {
+          (
+            eventName: 'backButton',
+            callback: (event: { canGoBack?: boolean }) => void
+          ): Promise<CapacitorListenerHandle> | CapacitorListenerHandle;
+          (
+            eventName: 'appStateChange',
+            callback: (event: { isActive: boolean }) => void
+          ): Promise<CapacitorListenerHandle> | CapacitorListenerHandle;
+          (
+            eventName: 'pause',
+            callback: () => void
+          ): Promise<CapacitorListenerHandle> | CapacitorListenerHandle;
+        };
+        exitApp: () => Promise<void> | void;
+      };
+      AppLauncher?: {
+        openUrl: (options: { url: string }) => Promise<{ completed?: boolean }>;
+      };
+      Browser?: {
+        open: (options: {
+          url: string;
+          presentationStyle?: string;
+          toolbarColor?: string;
+        }) => Promise<void>;
+        close: () => Promise<void>;
+      };
+      Share?: {
+        share: (options: {
+          title?: string;
+          text?: string;
+          url?: string;
+        }) => Promise<void>;
+      };
+      OrvixWebView?: {
+        setUserAgent: (options: {
+          profile: UserAgentProfile;
+          userAgent: string;
+          desktopMode: boolean;
+        }) => Promise<void>;
+        setAdBlockEnabled: (options: {
+          enabled: boolean;
+          blockPopups?: boolean;
+          antiFingerprint?: boolean;
+          redirectLock?: boolean;
+          antiAdblockDefuser?: boolean;
+          videoAdSkipper?: boolean;
+          blockedDomains?: string[];
+          redirectDomains?: string[];
+          customBlockedDomains?: string[];
+          cosmeticCss?: string;
+          shieldScript?: string;
+        }) => Promise<void>;
+        addListener?: (
+          eventName: 'shieldBlocked',
+          callback: (event: { kind?: 'ad' | 'redirect'; url?: string }) => void
+        ) => Promise<CapacitorListenerHandle> | CapacitorListenerHandle;
+        setForceDarkMode: (options: {
+          enabled: boolean;
+          css: string;
+        }) => Promise<void>;
+        setSitePermissions: (options: SitePermissions) => Promise<void>;
+        injectUserscripts: (options: { scripts: string[] }) => Promise<void>;
+        clearBrowsingData: (options: {
+          cookies: boolean;
+          cache: boolean;
+        }) => Promise<void>;
+        downloadFile: (options: {
+          url: string;
+          filename: string;
+        }) => Promise<void>;
+        findInPage: (options: { query: string }) => Promise<void>;
+        savePageOffline: (options: {
+          url: string;
+          title: string;
+        }) => Promise<void>;
+        setCustomHeaders: (options: {
+          referer: string;
+          origin: string;
+        }) => Promise<void>;
+      };
+    };
+  };
+}
+
+export const DESKTOP_USER_AGENT =
+  USER_AGENT_PROFILES['desktop-windows'].userAgent;
+
+export const MOBILE_USER_AGENT =
+  USER_AGENT_PROFILES['android-mobile'].userAgent;
+
+export const FORCE_DARK_INJECTION_CSS = `
+  html {
+    filter: invert(0.9) hue-rotate(180deg) !important;
+    background: #121516 !important;
+  }
+  img, video, picture, canvas, svg image, [style*="background-image"] {
+    filter: invert(1) hue-rotate(180deg) !important;
+  }
+`;
+
+export function isCapacitorNative(): boolean {
+  const win = window as CapacitorWindow;
+  return Boolean(win.Capacitor?.isNativePlatform?.());
+}
+
+export function getRuntimePlatform(): 'android' | 'ios' | 'web' {
+  const win = window as CapacitorWindow;
+  const platform = win.Capacitor?.getPlatform?.();
+  if (platform === 'android' || platform === 'ios') return platform;
+  return 'web';
+}
+
+/**
+ * Registers the Android hardware back button listener via `@capacitor/app`
+ * (`Capacitor.Plugins.App.addListener('backButton', ...)`) plus Cordova/Android
+ * `document` `backbutton` fallback.
+ */
+export function registerHardwareBackButton(
+  onBackPress: () => void
+): () => void {
+  const win = window as CapacitorWindow;
+  let removed = false;
+  let listenerHandle: CapacitorListenerHandle | null = null;
+
+  const appPlugin = win.Capacitor?.Plugins?.App;
+  if (appPlugin?.addListener) {
+    try {
+      const maybePromise = appPlugin.addListener('backButton', () => {
+        if (!removed) onBackPress();
+      });
+      if (maybePromise && typeof (maybePromise as Promise<CapacitorListenerHandle>).then === 'function') {
+        void (maybePromise as Promise<CapacitorListenerHandle>).then((handle) => {
+          if (removed) {
+            void handle.remove();
+          } else {
+            listenerHandle = handle;
+          }
+        });
+      } else {
+        listenerHandle = maybePromise as CapacitorListenerHandle;
+      }
+    } catch {
+      // Safe fallback in web preview
+    }
+  }
+
+  const handleDocumentBack = (e: Event) => {
+    e.preventDefault();
+    onBackPress();
+  };
+  document.addEventListener('backbutton', handleDocumentBack, false);
+
+  return () => {
+    removed = true;
+    document.removeEventListener('backbutton', handleDocumentBack, false);
+    if (listenerHandle) {
+      void listenerHandle.remove();
+    }
+  };
+}
+
+export async function exitNativeApp(): Promise<boolean> {
+  const win = window as CapacitorWindow;
+  if (win.Capacitor?.Plugins?.App?.exitApp) {
+    await win.Capacitor.Plugins.App.exitApp();
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Registers cross-platform app close / background / exit cleanup hooks
+ * (`beforeunload`, `pagehide`, `visibilitychange` when hidden, and Capacitor
+ * `@capacitor/app` `appStateChange` / `pause` events) so Incognito tabs and
+ * session data are immediately closed and wiped whenever the user leaves Orvix.
+ */
+export function registerAppLifecycleCleanup(
+  onAppClose: () => void
+): () => void {
+  const win = window as CapacitorWindow;
+  let removed = false;
+  const handles: CapacitorListenerHandle[] = [];
+
+  const triggerCleanup = () => {
+    if (!removed) {
+      onAppClose();
+    }
+  };
+
+  const handleVisibilityChange = () => {
+    if (document.visibilityState === 'hidden') {
+      triggerCleanup();
+    }
+  };
+
+  window.addEventListener('beforeunload', triggerCleanup);
+  window.addEventListener('pagehide', triggerCleanup);
+  document.addEventListener('visibilitychange', handleVisibilityChange);
+
+  const attachNativeHandle = (
+    maybePromise: Promise<CapacitorListenerHandle> | CapacitorListenerHandle
+  ) => {
+    if (
+      maybePromise &&
+      typeof (maybePromise as Promise<CapacitorListenerHandle>).then ===
+        'function'
+    ) {
+      void (maybePromise as Promise<CapacitorListenerHandle>).then((handle) => {
+        if (removed) {
+          void handle.remove();
+        } else {
+          handles.push(handle);
+        }
+      });
+    } else if (maybePromise) {
+      handles.push(maybePromise as CapacitorListenerHandle);
+    }
+  };
+
+  const appPlugin = win.Capacitor?.Plugins?.App;
+  if (appPlugin?.addListener) {
+    try {
+      attachNativeHandle(
+        appPlugin.addListener('appStateChange', (state) => {
+          if (!state.isActive) {
+            triggerCleanup();
+          }
+        })
+      );
+      attachNativeHandle(
+        appPlugin.addListener('pause', () => {
+          triggerCleanup();
+        })
+      );
+    } catch {
+      // Safe fallback in web preview
+    }
+  }
+
+  return () => {
+    removed = true;
+    window.removeEventListener('beforeunload', triggerCleanup);
+    window.removeEventListener('pagehide', triggerCleanup);
+    document.removeEventListener('visibilitychange', handleVisibilityChange);
+    for (const handle of handles) {
+      void handle.remove();
+    }
+  };
+}
+
+/**
+ * Triggers native Android intent / external app opening for non-HTTP schemes
+ * (`tg://`, `upi://`, `intent://`, `mailto:`, `tel:`, `whatsapp://`).
+ */
+export async function openExternalAppIntent(url: string): Promise<boolean> {
+  const win = window as CapacitorWindow;
+  const launcher = win.Capacitor?.Plugins?.AppLauncher;
+  if (launcher?.openUrl) {
+    try {
+      await launcher.openUrl({ url });
+      return true;
+    } catch {
+      // Fall through to anchor dispatch
+    }
+  }
+
+  try {
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.rel = 'noopener noreferrer';
+    anchor.style.display = 'none';
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Triggers native file download in Capacitor WebView or browser save anchor in web preview.
+ */
+export async function triggerFileDownload(
+  url: string,
+  filename: string
+): Promise<void> {
+  const win = window as CapacitorWindow;
+  const webViewPlugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (webViewPlugin?.downloadFile) {
+    await webViewPlugin.downloadFile({ url, filename });
+    return;
+  }
+
+  try {
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = filename;
+    anchor.target = '_blank';
+    anchor.rel = 'noopener noreferrer';
+    anchor.style.display = 'none';
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+  } catch {
+    // Fallback handled by Downloads drawer record
+  }
+}
+
+export async function openInNativeBrowser(
+  url: string,
+  toolbarColor = '#1e2124'
+): Promise<boolean> {
+  const win = window as CapacitorWindow;
+  const browserPlugin = win.Capacitor?.Plugins?.Browser;
+  if (browserPlugin?.open) {
+    await browserPlugin.open({
+      url,
+      toolbarColor,
+      presentationStyle: 'fullscreen',
+    });
+    return true;
+  }
+  return false;
+}
+
+export async function shareUrlNative(
+  url: string,
+  title: string
+): Promise<'shared' | 'copied' | 'failed'> {
+  const win = window as CapacitorWindow;
+  if (win.Capacitor?.Plugins?.Share?.share) {
+    try {
+      await win.Capacitor.Plugins.Share.share({ title, url });
+      return 'shared';
+    } catch {
+      // Fall through
+    }
+  }
+
+  if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+    try {
+      await navigator.share({ title, url });
+      return 'shared';
+    } catch {
+      // User cancelled or unsupported; fallback to copy
+    }
+  }
+
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(url);
+      return 'copied';
+    } catch {
+      return 'failed';
+    }
+  }
+  return 'failed';
+}
+
+export async function syncNativeUserAgent(
+  profile: UserAgentProfile,
+  customUserAgent = ''
+): Promise<void> {
+  const win = window as CapacitorWindow;
+  const webViewPlugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (webViewPlugin?.setUserAgent) {
+    await webViewPlugin.setUserAgent({
+      profile,
+      userAgent: getActiveUserAgentString(profile, customUserAgent),
+      desktopMode: profile === 'desktop-windows',
+    });
+  }
+}
+
+export async function syncNativeCustomHeaders(refererInput: string): Promise<void> {
+  const win = window as CapacitorWindow;
+  const webViewPlugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (webViewPlugin?.setCustomHeaders) {
+    const cleaned = refererInput.trim();
+    let origin = '';
+    if (cleaned) {
+      try {
+        origin = new URL(
+          /^https?:\/\//i.test(cleaned) ? cleaned : `https://${cleaned}`
+        ).origin;
+      } catch {
+        origin = cleaned;
+      }
+    }
+    await webViewPlugin.setCustomHeaders({
+      referer: cleaned,
+      origin,
+    });
+  }
+}
+
+export async function syncNativeForceDarkMode(enabled: boolean): Promise<void> {
+  const win = window as CapacitorWindow;
+  const webViewPlugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (webViewPlugin?.setForceDarkMode) {
+    await webViewPlugin.setForceDarkMode({
+      enabled,
+      css: FORCE_DARK_INJECTION_CSS,
+    });
+  }
+}
+
+export async function syncNativeAdBlock(
+  enabled: boolean,
+  options?: {
+    blockPopups?: boolean;
+    antiFingerprint?: boolean;
+    customBlockedDomains?: string[];
+  }
+): Promise<void> {
+  const customList = (options?.customBlockedDomains || [])
+    .map(normalizeDomainToken)
+    .filter(Boolean);
+  const blockedDomains = Array.from(
+    new Set([...AD_TRACKER_NETWORK_DOMAINS, ...SUSPICIOUS_REDIRECT_DOMAINS, ...customList])
+  );
+  const shieldScript = enabled ? buildShieldInjectionScript(customList) : '';
+
+  const win = window as CapacitorWindow;
+  const webViewPlugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (webViewPlugin?.setAdBlockEnabled) {
+    await webViewPlugin.setAdBlockEnabled({
+      enabled,
+      blockPopups: enabled ? true : options?.blockPopups,
+      antiFingerprint: options?.antiFingerprint,
+      redirectLock: enabled,
+      antiAdblockDefuser: enabled,
+      videoAdSkipper: enabled,
+      blockedDomains,
+      redirectDomains: SUSPICIOUS_REDIRECT_DOMAINS,
+      customBlockedDomains: customList,
+      cosmeticCss: enabled ? COSMETIC_ADBLOCK_CSS : '',
+      shieldScript,
+    });
+  }
+}
+
+/**
+ * Listens for live Shield block notifications from both embedded frames
+ * (`ORVIX_SHIELD_EVENT` postMessage) and Capacitor native `OrvixWebView`.
+ */
+export function registerShieldEventListener(
+  onShieldEvent: (kind: 'ad' | 'redirect', url: string) => void
+): () => void {
+  const win = window as CapacitorWindow;
+  let removed = false;
+  let nativeHandle: CapacitorListenerHandle | null = null;
+
+  const handleMessage = (event: MessageEvent) => {
+    const data = event.data as
+      | { type?: string; kind?: string; url?: string }
+      | undefined;
+    if (!data || data.type !== 'ORVIX_SHIELD_EVENT') return;
+    const kind = data.kind === 'redirect' ? 'redirect' : 'ad';
+    onShieldEvent(kind, typeof data.url === 'string' ? data.url : '');
+  };
+  window.addEventListener('message', handleMessage);
+
+  const webViewPlugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (webViewPlugin?.addListener) {
+    try {
+      const maybePromise = webViewPlugin.addListener('shieldBlocked', (evt) => {
+        if (removed) return;
+        const kind = evt?.kind === 'redirect' ? 'redirect' : 'ad';
+        onShieldEvent(kind, evt?.url || '');
+      });
+      if (
+        maybePromise &&
+        typeof (maybePromise as Promise<CapacitorListenerHandle>).then ===
+          'function'
+      ) {
+        void (maybePromise as Promise<CapacitorListenerHandle>).then((handle) => {
+          if (removed) {
+            void handle.remove();
+          } else {
+            nativeHandle = handle;
+          }
+        });
+      } else {
+        nativeHandle = maybePromise as CapacitorListenerHandle;
+      }
+    } catch {
+      // Safe fallback in web preview
+    }
+  }
+
+  return () => {
+    removed = true;
+    window.removeEventListener('message', handleMessage);
+    if (nativeHandle) {
+      void nativeHandle.remove();
+    }
+  };
+}
+
+export async function syncNativeSitePermissions(
+  permissions: SitePermissions
+): Promise<void> {
+  const win = window as CapacitorWindow;
+  const webViewPlugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (webViewPlugin?.setSitePermissions) {
+    await webViewPlugin.setSitePermissions(permissions);
+  }
+}
+
+export async function syncNativeExtensions(scripts: string[]): Promise<void> {
+  const win = window as CapacitorWindow;
+  const webViewPlugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (webViewPlugin?.injectUserscripts) {
+    await webViewPlugin.injectUserscripts({ scripts });
+  }
+}
+
+export async function clearBrowserCookiesAndCache(options: {
+  cookies: boolean;
+  cache: boolean;
+}): Promise<void> {
+  const win = window as CapacitorWindow;
+  const webViewPlugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (webViewPlugin?.clearBrowsingData) {
+    await webViewPlugin.clearBrowsingData(options);
+  }
+
+  if (options.cookies && typeof document !== 'undefined') {
+    const cookies = document.cookie.split(';');
+    for (const raw of cookies) {
+      const eqPos = raw.indexOf('=');
+      const name = (eqPos > -1 ? raw.slice(0, eqPos) : raw).trim();
+      if (name) {
+        document.cookie = `${name}=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/`;
+      }
+    }
+  }
+
+  if (options.cache && typeof window !== 'undefined' && 'caches' in window) {
+    try {
+      const keys = await window.caches.keys();
+      await Promise.all(keys.map((k) => window.caches.delete(k)));
+    } catch {
+      // Safe fallback when Cache API is unavailable
+    }
+  }
+}
+
+export async function syncNativeFindInPage(query: string): Promise<void> {
+  const win = window as CapacitorWindow;
+  const webViewPlugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (webViewPlugin?.findInPage) {
+    await webViewPlugin.findInPage({ query });
+  }
+}
+
+export async function savePageOfflineSnapshot(
+  url: string,
+  title: string
+): Promise<string> {
+  const safeBase = (title || 'orvix-page')
+    .replace(/[^a-z0-9-_]+/gi, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 48);
+  const filename = `${safeBase || 'saved_page'}.html`;
+
+  const win = window as CapacitorWindow;
+  const webViewPlugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (webViewPlugin?.savePageOffline) {
+    await webViewPlugin.savePageOffline({ url, title });
+    return filename;
+  }
+
+  const savedAt = new Date().toISOString();
+  const escapedTitle = title.replace(/[<>&"]/g, '');
+  const escapedUrl = url.replace(/[<>&"]/g, '');
+  const snapshotHtml = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>${escapedTitle} — Saved Offline by Orvix Browser</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #121516; color: #e8eaed; max-width: 720px; margin: 40px auto; padding: 0 20px; line-height: 1.6; }
+    a { color: #34d399; word-break: break-all; }
+    .meta { color: #9aa0a6; font-size: 13px; margin-bottom: 24px; }
+    .card { background: #1e2124; border: 1px solid rgba(255,255,255,0.1); border-radius: 16px; padding: 20px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>${escapedTitle}</h1>
+    <p class="meta">Saved offline by Orvix Browser · ${savedAt}</p>
+    <p>Original URL: <a href="${escapedUrl}">${escapedUrl}</a></p>
+  </div>
+</body>
+</html>`;
+
+  const blob = new Blob([snapshotHtml], { type: 'text/html;charset=utf-8' });
+  const blobUrl = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = blobUrl;
+  anchor.download = filename;
+  anchor.style.display = 'none';
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  window.setTimeout(() => URL.revokeObjectURL(blobUrl), 2000);
+
+  return filename;
+}
