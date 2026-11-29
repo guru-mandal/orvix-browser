@@ -1,6 +1,5 @@
 import {
   BookmarkItem,
-  BrowserExtension,
   BrowserSettings,
   BrowserTab,
   DownloadItem,
@@ -9,7 +8,6 @@ import {
   SpeedDialShortcut,
 } from '../types/browser';
 import {
-  DEFAULT_EXTENSIONS,
   DEFAULT_SETTINGS,
   DEFAULT_SHORTCUTS,
   categorizeExtension,
@@ -28,7 +26,6 @@ export const STORAGE_KEYS = {
   HISTORY: 'history',
   DOWNLOADS: 'downloads',
   SETTINGS: 'settings',
-  EXTENSIONS: 'extensions',
   SHIELD_STATS: 'shield_stats',
   TABS: 'tabs',
 } as const;
@@ -143,6 +140,9 @@ export function readSyncSettings(): BrowserSettings {
     customBlockedDomains: Array.isArray(stored.customBlockedDomains)
       ? stored.customBlockedDomains
       : DEFAULT_SETTINGS.customBlockedDomains,
+    whitelistedDomains: Array.isArray(stored.whitelistedDomains)
+      ? stored.whitelistedDomains
+      : DEFAULT_SETTINGS.whitelistedDomains,
     sitePermissions: {
       ...DEFAULT_SETTINGS.sitePermissions,
       ...(stored.sitePermissions || {}),
@@ -199,7 +199,6 @@ export async function loadInitialBrowserState(): Promise<{
   history: HistoryItem[];
   downloads: DownloadItem[];
   settings: BrowserSettings;
-  extensions: BrowserExtension[];
   shieldStats: ShieldStats;
   tabs: BrowserTab[] | null;
 }> {
@@ -209,7 +208,6 @@ export async function loadInitialBrowserState(): Promise<{
     history,
     rawDownloads,
     settings,
-    extensions,
     shieldStats,
     tabs,
   ] = await Promise.all([
@@ -218,10 +216,9 @@ export async function loadInitialBrowserState(): Promise<{
     getStoredValue<HistoryItem[]>(STORAGE_KEYS.HISTORY, []),
     getStoredValue<Partial<DownloadItem>[]>(STORAGE_KEYS.DOWNLOADS, []),
     getStoredValue<BrowserSettings>(STORAGE_KEYS.SETTINGS, DEFAULT_SETTINGS),
-    getStoredValue<BrowserExtension[]>(STORAGE_KEYS.EXTENSIONS, DEFAULT_EXTENSIONS),
     getStoredValue<ShieldStats>(STORAGE_KEYS.SHIELD_STATS, {
-      adsBlocked: 14,
-      trackersBlocked: 29,
+      adsBlocked: 0,
+      trackersBlocked: 0,
       lastResetAt: Date.now(),
     }),
     getStoredValue<BrowserTab[] | null>(STORAGE_KEYS.TABS, null),
@@ -233,6 +230,9 @@ export async function loadInitialBrowserState(): Promise<{
     customBlockedDomains: Array.isArray(settings?.customBlockedDomains)
       ? settings.customBlockedDomains
       : DEFAULT_SETTINGS.customBlockedDomains,
+    whitelistedDomains: Array.isArray(settings?.whitelistedDomains)
+      ? settings.whitelistedDomains
+      : DEFAULT_SETTINGS.whitelistedDomains,
     sitePermissions: {
       ...DEFAULT_SETTINGS.sitePermissions,
       ...(settings?.sitePermissions || {}),
@@ -247,7 +247,6 @@ export async function loadInitialBrowserState(): Promise<{
       ? rawDownloads.map(normalizeDownloadItem)
       : [],
     settings: mergedSettings,
-    extensions: extensions.length > 0 ? extensions : DEFAULT_EXTENSIONS,
     shieldStats,
     tabs,
   };

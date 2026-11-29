@@ -1,7 +1,7 @@
 {
   "name": "Orvix Browser",
   "short_name": "Orvix",
-  "description": "Fast, lightweight mobile web browser with multi-tab management, ultra-strict ad & redirect shield, synced bookmarks, downloads, and extensions.",
+  "description": "Fast, lightweight mobile web browser with multi-tab management, native-grade in-built AdBlocker, synced bookmarks, and downloads.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#121516",

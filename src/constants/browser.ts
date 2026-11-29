@@ -1,5 +1,4 @@
 import {
-  BrowserExtension,
   BrowserSettings,
   DownloadCategory,
   SearchEngine,
@@ -145,33 +144,6 @@ export const DEFAULT_SHORTCUTS: SpeedDialShortcut[] = [
   },
 ];
 
-export const DEFAULT_EXTENSIONS: BrowserExtension[] = [
-  {
-    id: 'ext-sponsor-skip',
-    name: 'Sponsor & Intro Skip',
-    description: 'Automatically skips embedded promotional segments in supported video players.',
-    version: '1.8.0',
-    enabled: true,
-    category: 'media',
-  },
-  {
-    id: 'ext-video-speed',
-    name: 'Media Speed Controls',
-    description: 'Adds fine-grained 0.25x to 3.0x playback speed controls to HTML5 videos.',
-    version: '1.2.5',
-    enabled: false,
-    category: 'media',
-  },
-  {
-    id: 'ext-cookie-auto',
-    name: 'Consent Auto-Dismiss',
-    description: 'Automatically dismisses repetitive GDPR cookie consent banners.',
-    version: '1.1.0',
-    enabled: true,
-    category: 'utility',
-  },
-];
-
 export const DEFAULT_SETTINGS: BrowserSettings = {
   theme: 'dark',
   searchEngine: 'google',
@@ -187,6 +159,7 @@ export const DEFAULT_SETTINGS: BrowserSettings = {
   blockCookiePrompts: true,
   antiFingerprint: true,
   customBlockedDomains: [],
+  whitelistedDomains: [],
   httpsOnlyMode: false,
   tabSleepEnabled: true,
   pinLockEnabled: false,
@@ -211,19 +184,13 @@ export const DEFAULT_SETTINGS: BrowserSettings = {
 };
 
 export const INTERNAL_DOWNLOADS_URL = 'orvix://downloads/';
-export const INTERNAL_EXTENSIONS_URL = 'orvix://extensions/';
-export const CHROME_WEB_STORE_URL = 'https://chromewebstore.google.com/';
 
 export function isDownloadsInternalUrl(url: string): boolean {
   return /^(orvix|mandal|chrome):\/\/downloads\/?$/i.test(url.trim());
 }
 
-export function isExtensionsInternalUrl(url: string): boolean {
-  return /^(orvix|mandal|chrome):\/\/extensions\/?$/i.test(url.trim());
-}
-
 export function isInternalBrowserUrl(url: string): boolean {
-  return isDownloadsInternalUrl(url) || isExtensionsInternalUrl(url);
+  return isDownloadsInternalUrl(url);
 }
 
 export const POPULAR_SUGGESTION_SITES: { title: string; domain: string; url: string }[] = [
@@ -232,13 +199,11 @@ export const POPULAR_SUGGESTION_SITES: { title: string; domain: string; url: str
   { title: 'GitHub', domain: 'github.com', url: 'https://github.com' },
   { title: 'Wikipedia', domain: 'en.m.wikipedia.org', url: 'https://en.m.wikipedia.org' },
   { title: 'Cricbuzz', domain: 'cricbuzz.com', url: 'https://www.cricbuzz.com' },
-  { title: 'Chrome Web Store', domain: 'chromewebstore.google.com', url: 'https://chromewebstore.google.com/' },
   { title: 'Telegram Web', domain: 'web.telegram.org', url: 'https://web.telegram.org' },
   { title: 'Google Translate', domain: 'translate.google.com', url: 'https://translate.google.com' },
   { title: 'Reddit', domain: 'reddit.com', url: 'https://www.reddit.com' },
   { title: 'Internet Archive', domain: 'archive.org', url: 'https://archive.org' },
   { title: 'Orvix Downloads', domain: 'orvix://downloads/', url: 'orvix://downloads/' },
-  { title: 'Orvix Extensions', domain: 'orvix://extensions/', url: 'orvix://extensions/' },
 ];
 
 export const IFRAME_RESTRICTED_HOSTS = [
@@ -454,12 +419,6 @@ export function resolveInputToUrl(input: string, engineId: SearchEngineId): stri
       : INTERNAL_DOWNLOADS_URL;
   }
 
-  if (isExtensionsInternalUrl(trimmed)) {
-    return trimmed.toLowerCase().startsWith('chrome://')
-      ? 'chrome://extensions/'
-      : INTERNAL_EXTENSIONS_URL;
-  }
-
   if (isExternalAppScheme(trimmed) || trimmed.toLowerCase().startsWith('magnet:?')) {
     return trimmed;
   }
@@ -510,9 +469,6 @@ export function deriveTitleFromUrl(url: string): string {
   if (!url) return 'New tab';
   if (isDownloadsInternalUrl(url)) {
     return 'Downloads';
-  }
-  if (isExtensionsInternalUrl(url)) {
-    return 'Extensions';
   }
   if (isExternalAppScheme(url)) {
     return getExternalSchemeLabel(url);

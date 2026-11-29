@@ -7,13 +7,11 @@ import {
   EyeOff,
   Moon,
   Download,
-  Puzzle,
 } from 'lucide-react';
 import { BrowserTab } from '../types/browser';
 import {
   ORVIX_APP_ICON,
   isDownloadsInternalUrl,
-  isExtensionsInternalUrl,
 } from '../constants/browser';
 
 interface TabStripProps {
@@ -221,8 +219,6 @@ export const TabStrip: React.FC<TabStripProps> = ({
                   <span className="relative flex items-center justify-center">
                     {isDownloadsInternalUrl(tab.url) ? (
                       <Download className="w-3.5 h-3.5 text-teal-400" />
-                    ) : isExtensionsInternalUrl(tab.url) ? (
-                      <Puzzle className="w-3.5 h-3.5 text-emerald-400" />
                     ) : tab.isIncognito ? (
                       <EyeOff className="w-3.5 h-3.5 text-violet-300" />
                     ) : tab.url ? (
@@ -246,21 +242,13 @@ export const TabStrip: React.FC<TabStripProps> = ({
                   </span>
                 ) : (
                   <>
-                    {/* Standard Tab Favicon / Downloads / Extensions / Sleep / Incognito Icon */}
+                    {/* Standard Tab Favicon / Downloads / Sleep / Incognito Icon */}
                     <span className="shrink-0 flex items-center justify-center">
                       {isDownloadsInternalUrl(tab.url) ? (
                         <Download
                           className={`w-3.5 h-3.5 ${
                             isActive
                               ? 'text-teal-400 dark:text-teal-400'
-                              : 'text-slate-500 dark:text-[#9AA0A6]'
-                          }`}
-                        />
-                      ) : isExtensionsInternalUrl(tab.url) ? (
-                        <Puzzle
-                          className={`w-3.5 h-3.5 ${
-                            isActive
-                              ? 'text-emerald-400 dark:text-emerald-400'
                               : 'text-slate-500 dark:text-[#9AA0A6]'
                           }`}
                         />

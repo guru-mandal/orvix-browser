@@ -8,6 +8,7 @@ import {
 } from '../constants/browser';
 import {
   AD_TRACKER_NETWORK_DOMAINS,
+  AD_TRACKER_URL_TOKENS,
   COSMETIC_ADBLOCK_CSS,
   SUSPICIOUS_REDIRECT_DOMAINS,
   buildShieldInjectionScript,
@@ -109,6 +110,8 @@ interface CapacitorWindow extends Window {
           blockedDomains?: string[];
           redirectDomains?: string[];
           customBlockedDomains?: string[];
+          whitelistedDomains?: string[];
+          urlTokens?: string[];
           cosmeticCss?: string;
           shieldScript?: string;
         }) => Promise<void>;
@@ -124,6 +127,9 @@ interface CapacitorWindow extends Window {
             tabId?: string;
             url?: string;
             title?: string;
+            filename?: string;
+            contentLength?: number;
+            nativeHandled?: boolean;
             canGoBack?: boolean;
             canGoForward?: boolean;
             mimetype?: string;
@@ -134,7 +140,6 @@ interface CapacitorWindow extends Window {
           css: string;
         }) => Promise<void>;
         setSitePermissions: (options: SitePermissions) => Promise<void>;
-        injectUserscripts: (options: { scripts: string[] }) => Promise<void>;
         clearBrowsingData: (options: {
           cookies: boolean;
           cache: boolean;
@@ -142,6 +147,8 @@ interface CapacitorWindow extends Window {
         downloadFile: (options: {
           url: string;
           filename: string;
+          referer?: string;
+          mimeType?: string;
         }) => Promise<void>;
         findInPage: (options: { query: string }) => Promise<void>;
         savePageOffline: (options: {
@@ -345,7 +352,13 @@ export interface NativeWebViewEventHandlers {
     canGoForward: boolean;
   }) => void;
   onTitleChanged?: (evt: { tabId: string; title: string; url: string }) => void;
-  onDownloadRequested?: (evt: { tabId: string; url: string }) => void;
+  onDownloadRequested?: (evt: {
+    tabId: string;
+    url: string;
+    filename?: string;
+    contentLength?: number;
+    nativeHandled?: boolean;
+  }) => void;
 }
 
 export function registerNativeWebViewEvents(
@@ -427,6 +440,12 @@ export function registerNativeWebViewEvents(
           handlers.onDownloadRequested?.({
             tabId: evt.tabId || '',
             url: evt.url,
+            filename: evt.filename || undefined,
+            contentLength:
+              typeof evt.contentLength === 'number' && evt.contentLength > 0
+                ? evt.contentLength
+                : undefined,
+            nativeHandled: Boolean(evt.nativeHandled),
           });
         })
       );
@@ -616,12 +635,13 @@ export async function openExternalAppIntent(url: string): Promise<boolean> {
  */
 export async function triggerFileDownload(
   url: string,
-  filename: string
+  filename: string,
+  referer?: string
 ): Promise<void> {
   const win = window as CapacitorWindow;
   const webViewPlugin = win.Capacitor?.Plugins?.OrvixWebView;
   if (webViewPlugin?.downloadFile) {
-    await webViewPlugin.downloadFile({ url, filename });
+    await webViewPlugin.downloadFile({ url, filename, referer });
     return;
   }
 
@@ -745,15 +765,25 @@ export async function syncNativeAdBlock(
     blockPopups?: boolean;
     antiFingerprint?: boolean;
     customBlockedDomains?: string[];
+    whitelistedDomains?: string[];
   }
 ): Promise<void> {
   const customList = (options?.customBlockedDomains || [])
     .map(normalizeDomainToken)
     .filter(Boolean);
+  const whitelistList = Array.from(
+    new Set(
+      (options?.whitelistedDomains || [])
+        .map((d) => normalizeDomainToken(d).replace(/^www\./, ''))
+        .filter(Boolean)
+    )
+  );
   const blockedDomains = Array.from(
     new Set([...AD_TRACKER_NETWORK_DOMAINS, ...SUSPICIOUS_REDIRECT_DOMAINS, ...customList])
   );
-  const shieldScript = enabled ? buildShieldInjectionScript(customList) : '';
+  const shieldScript = enabled
+    ? buildShieldInjectionScript(customList, whitelistList)
+    : '';
 
   const win = window as CapacitorWindow;
   const webViewPlugin = win.Capacitor?.Plugins?.OrvixWebView;
@@ -768,6 +798,8 @@ export async function syncNativeAdBlock(
       blockedDomains,
       redirectDomains: SUSPICIOUS_REDIRECT_DOMAINS,
       customBlockedDomains: customList,
+      whitelistedDomains: whitelistList,
+      urlTokens: AD_TRACKER_URL_TOKENS,
       cosmeticCss: enabled ? COSMETIC_ADBLOCK_CSS : '',
       shieldScript,
     });
@@ -775,11 +807,11 @@ export async function syncNativeAdBlock(
 }
 
 /**
- * Listens for live Shield block notifications from both embedded frames
+ * Listens for live AdBlocker interception notifications from both embedded frames
  * (`ORVIX_SHIELD_EVENT` postMessage) and Capacitor native `OrvixWebView`.
  */
 export function registerShieldEventListener(
-  onShieldEvent: (kind: 'ad' | 'redirect', url: string) => void
+  onShieldEvent: (kind: 'ad' | 'redirect', url: string, tabId?: string) => void
 ): () => void {
   const win = window as CapacitorWindow;
   let removed = false;
@@ -787,11 +819,15 @@ export function registerShieldEventListener(
 
   const handleMessage = (event: MessageEvent) => {
     const data = event.data as
-      | { type?: string; kind?: string; url?: string }
+      | { type?: string; kind?: string; url?: string; tabId?: string }
       | undefined;
     if (!data || data.type !== 'ORVIX_SHIELD_EVENT') return;
     const kind = data.kind === 'redirect' ? 'redirect' : 'ad';
-    onShieldEvent(kind, typeof data.url === 'string' ? data.url : '');
+    onShieldEvent(
+      kind,
+      typeof data.url === 'string' ? data.url : '',
+      typeof data.tabId === 'string' ? data.tabId : undefined
+    );
   };
   window.addEventListener('message', handleMessage);
 
@@ -801,7 +837,7 @@ export function registerShieldEventListener(
       const maybePromise = webViewPlugin.addListener('shieldBlocked', (evt) => {
         if (removed) return;
         const kind = evt?.kind === 'redirect' ? 'redirect' : 'ad';
-        onShieldEvent(kind, evt?.url || '');
+        onShieldEvent(kind, evt?.url || '', evt?.tabId || undefined);
       });
       if (
         maybePromise &&
@@ -839,14 +875,6 @@ export async function syncNativeSitePermissions(
   const webViewPlugin = win.Capacitor?.Plugins?.OrvixWebView;
   if (webViewPlugin?.setSitePermissions) {
     await webViewPlugin.setSitePermissions(permissions);
-  }
-}
-
-export async function syncNativeExtensions(scripts: string[]): Promise<void> {
-  const win = window as CapacitorWindow;
-  const webViewPlugin = win.Capacitor?.Plugins?.OrvixWebView;
-  if (webViewPlugin?.injectUserscripts) {
-    await webViewPlugin.injectUserscripts({ scripts });
   }
 }
 

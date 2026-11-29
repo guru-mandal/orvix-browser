@@ -17,11 +17,10 @@
   - **Active Page Action Card** with one-tap **Share**, **Copy URL**, and **Edit URL** (with instant clear).
   - **"Link that you copied"** card with an eye toggle to reveal/hide clipboard links.
   - **Quick Shortcuts Row** for one-tap site launch.
-- **Ultra-Strict Ads Block / Shield** — Blocks major ad, pop-under, and tracker networks, injects strict cosmetic CSS rules, locks unrequested auto-redirects and click-jacking overlays, skips video ad overlays, and neutralizes anti-adblock walls.
+- **Native-Grade In-Built AdBlocker** — High-speed network request interception and cosmetic filtering engine matching EasyList, EasyPrivacy, and AdGuard Base rules. Blocks ad networks, tracking pixels, crypto miners, popups, click-jacking overlays, and unwanted third-party redirects while bypassing anti-adblock checks—controlled by a single ON/OFF toggle with a live per-page blocked counter badge.
 - **Zero-Trace Incognito Mode** — Private tabs stay strictly in volatile memory and are automatically closed and wiped (along with cookies and cache) whenever the app closes or moves to the background.
 - **Synced Bookmarks & Quick Menu** — One-tap star button inside the URL bar synced with the Bookmarks manager, plus a compact three-dot (`⋮`) menu with Quick Translate (Hindi, Bengali, English), Pin Tab, Add to Home Screen / Install App, Desktop Site, and Dark Theme.
 - **Built-In Downloads (`orvix://downloads/`)** — Opens in a dedicated browser tab with real-time search, storage usage indicator, multi-thread download controls (pause, resume, retry, schedule, refresh expired link), and download settings.
-- **Extensions (`orvix://extensions/`)** — Dedicated extensions tab with one-tap Chrome Web Store access (Desktop User-Agent enabled), `.crx` / `.zip` extension package import, and simple per-extension ON/OFF toggles.
 
 ---
 

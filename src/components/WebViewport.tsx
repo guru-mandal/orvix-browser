@@ -30,6 +30,7 @@ import {
 import {
   COSMETIC_ADBLOCK_CSS,
   buildShieldInjectionScript,
+  isDomainWhitelisted,
 } from '../services/adBlockEngine';
 import { UserAgentProfile } from '../types/browser';
 
@@ -44,6 +45,7 @@ interface WebViewportProps {
   customUserAgent: string;
   customReferer?: string;
   adBlockEnabled: boolean;
+  whitelistedDomains: string[];
   blockPopupsAndRedirects: boolean;
   antiFingerprint: boolean;
   forceDarkMode: boolean;
@@ -118,6 +120,7 @@ export const WebViewport: React.FC<WebViewportProps> = ({
   customUserAgent,
   customReferer = '',
   adBlockEnabled,
+  whitelistedDomains,
   blockPopupsAndRedirects,
   antiFingerprint,
   forceDarkMode,
@@ -228,7 +231,7 @@ export const WebViewport: React.FC<WebViewportProps> = ({
     }
   }, [useEmbeddedNativeWebView, overlayHidden, measureViewportBounds]);
 
-  // Hide native Android WebView whenever WebViewport unmounts (switching to Home, Downloads, or Extensions)
+  // Hide native Android WebView whenever WebViewport unmounts (switching to Home or Downloads)
   useEffect(() => {
     if (!useEmbeddedNativeWebView) return;
     return () => {
@@ -529,15 +532,15 @@ export const WebViewport: React.FC<WebViewportProps> = ({
   const effectiveScale = desktopSite ? desktopScale * zoomScale : zoomScale;
   const isScaled = desktopSite || pageZoom !== 100;
 
-  // Strict Sandbox: when Ads Block / Shield is ON, omit allow-popups & allow-top-navigation
-  // so embedded pages cannot open pop-unders or force auto-redirects
-  const blockPopups = adBlockEnabled || blockPopupsAndRedirects;
+  const isCurrentWhitelisted = isDomainWhitelisted(url, whitelistedDomains);
+  const blockPopups =
+    (adBlockEnabled && !isCurrentWhitelisted) || blockPopupsAndRedirects;
   const iframeSandbox = blockPopups
     ? 'allow-scripts allow-same-origin allow-forms allow-presentation'
     : 'allow-scripts allow-same-origin allow-forms allow-popups allow-presentation';
 
   const injectShieldIntoAccessibleFrame = useCallback(() => {
-    if (!adBlockEnabled) return;
+    if (!adBlockEnabled || isCurrentWhitelisted) return;
     const frame = iframeRef.current;
     if (!frame) return;
     try {
@@ -552,13 +555,13 @@ export const WebViewport: React.FC<WebViewportProps> = ({
       if (!doc.getElementById('orvix-shield-script')) {
         const script = doc.createElement('script');
         script.id = 'orvix-shield-script';
-        script.textContent = buildShieldInjectionScript();
+        script.textContent = buildShieldInjectionScript([], whitelistedDomains);
         (doc.head || doc.documentElement)?.appendChild(script);
       }
     } catch {
       // Cross-origin frame: sandbox + native Capacitor WebView injection enforce full protection
     }
-  }, [adBlockEnabled]);
+  }, [adBlockEnabled, isCurrentWhitelisted, whitelistedDomains]);
 
   const renderPullToRefreshLayer = () => (
     <>
@@ -863,7 +866,7 @@ export const WebViewport: React.FC<WebViewportProps> = ({
             <span aria-hidden="true">·</span>
             <span className="inline-flex items-center gap-1">
               <Shield className="w-3.5 h-3.5 text-emerald-500" />
-              {adBlockEnabled ? '1DM+ Shield On' : 'Shield Off'}
+              {adBlockEnabled ? 'AdBlocker On' : 'AdBlocker Off'}
             </span>
             <span aria-hidden="true">·</span>
             <span>

@@ -3,7 +3,6 @@ import { AnimatePresence } from 'motion/react';
 import {
   ActiveSheet,
   BookmarkItem,
-  BrowserExtension,
   BrowserSettings,
   BrowserTab,
   ClosedTabEntry,
@@ -16,13 +15,11 @@ import {
   UserAgentProfile,
 } from './types/browser';
 import {
-  CHROME_WEB_STORE_URL,
-  DEFAULT_EXTENSIONS,
   DEFAULT_SHORTCUTS,
   INTERNAL_DOWNLOADS_URL,
-  INTERNAL_EXTENSIONS_URL,
   TRANSLATE_LANGUAGES,
   USER_AGENT_PROFILES,
+  categorizeExtension,
   deriveTitleFromUrl,
   estimateBytesForExtension,
   extractDomain,
@@ -30,10 +27,8 @@ import {
   extractValidClipboardUrl,
   getExternalSchemeLabel,
   getGoogleTranslateUrl,
-  isBlockedAdDomain,
   isDownloadableUrl,
   isDownloadsInternalUrl,
-  isExtensionsInternalUrl,
   isExternalAppScheme,
   isInternalBrowserUrl,
   resolveInputToUrl,
@@ -65,18 +60,20 @@ import {
   shareUrlNative,
   syncNativeAdBlock,
   syncNativeCustomHeaders,
-  syncNativeExtensions,
   syncNativeForceDarkMode,
   syncNativeSitePermissions,
   syncNativeUserAgent,
   triggerFileDownload,
 } from './services/capacitorBridge';
-import { classifyBlockedUrl } from './services/adBlockEngine';
+import {
+  classifyBlockedUrl,
+  isDomainWhitelisted,
+  normalizeDomainToken,
+} from './services/adBlockEngine';
 import { AddressBar } from './components/AddressBar';
 import { TabStrip } from './components/TabStrip';
 import { HomePage } from './components/HomePage';
 import { DownloadsPage } from './components/DownloadsPage';
-import { ExtensionsPage } from './components/ExtensionsPage';
 import { WebViewport } from './components/WebViewport';
 import { TabSwitcher } from './components/TabSwitcher';
 import { BrowserMenu } from './components/BrowserMenu';
@@ -119,6 +116,7 @@ function createTab(isIncognito = false, initialUrl = ''): BrowserTab {
     lastActiveAt: now,
     forceIframe: false,
     reloadKey: 0,
+    pageBlockedCount: 0,
   };
 }
 
@@ -129,10 +127,9 @@ export default function App() {
   const [bookmarks, setBookmarks] = useState<BookmarkItem[]>([]);
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [downloads, setDownloads] = useState<DownloadItem[]>([]);
-  const [extensions, setExtensions] = useState<BrowserExtension[]>(DEFAULT_EXTENSIONS);
   const [shieldStats, setShieldStats] = useState<ShieldStats>({
-    adsBlocked: 14,
-    trackersBlocked: 29,
+    adsBlocked: 0,
+    trackersBlocked: 0,
     lastResetAt: Date.now(),
   });
 
@@ -153,6 +150,9 @@ export default function App() {
 
   const tabsRef = useRef<BrowserTab[]>(tabs);
   tabsRef.current = tabs;
+
+  const activeTabIdRef = useRef<string>(activeTabId);
+  activeTabIdRef.current = activeTabId;
 
   const dismissedClipboardUrlRef = useRef<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -188,13 +188,17 @@ export default function App() {
       setHistory(data.history);
       setDownloads(data.downloads);
       setSettings(data.settings);
-      setExtensions(data.extensions);
       setShieldStats(data.shieldStats);
 
       if (data.tabs && data.tabs.length > 0) {
         const sanitized = data.tabs
           .filter((t) => !t.isIncognito)
-          .map((t) => ({ ...t, isLoading: false, forceIframe: false }));
+          .map((t) => ({
+            ...t,
+            isLoading: false,
+            forceIframe: false,
+            pageBlockedCount: 0,
+          }));
         if (sanitized.length > 0) {
           setTabs(sanitized);
           setActiveTabId(sanitized[0].id);
@@ -238,18 +242,29 @@ export default function App() {
       blockPopups: settings.blockPopupsAndRedirects,
       antiFingerprint: settings.antiFingerprint,
       customBlockedDomains: settings.customBlockedDomains,
+      whitelistedDomains: settings.whitelistedDomains,
     });
     void syncNativeSitePermissions(settings.sitePermissions);
   }, [settings, hydrated]);
 
-  // Listen for live Shield interception events (pop-unders, click-jacking overlays, ad redirects)
+  // Listen for live AdBlocker interception events (ad networks, trackers, miners, popups, redirects)
   useEffect(() => {
     if (!settings.adBlockEnabled) return;
-    return registerShieldEventListener((kind) => {
+    return registerShieldEventListener((kind, _url, eventTabId) => {
+      const targetTabId = eventTabId || activeTabIdRef.current;
       setShieldStats((prev) => ({
         ...prev,
         adsBlocked: prev.adsBlocked + 1,
       }));
+      if (targetTabId) {
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.id === targetTabId
+              ? { ...t, pageBlockedCount: (t.pageBlockedCount ?? 0) + 1 }
+              : t
+          )
+        );
+      }
       if (kind === 'redirect') {
         showToast('Blocked redirect');
       }
@@ -275,26 +290,6 @@ export default function App() {
     if (!hydrated) return;
     void setStoredValue(STORAGE_KEYS.DOWNLOADS, downloads);
   }, [downloads, hydrated]);
-
-  useEffect(() => {
-    if (!hydrated) return;
-    void setStoredValue(STORAGE_KEYS.EXTENSIONS, extensions);
-    const activeScripts = extensions
-      .filter((e) => e.enabled && (e.scriptCode || e.cssCode))
-      .map((e) => {
-        const parts: string[] = [];
-        if (e.cssCode) {
-          parts.push(
-            `(function(){const s=document.createElement('style');s.textContent=${JSON.stringify(
-              e.cssCode
-            )};document.head&&document.head.appendChild(s);})();`
-          );
-        }
-        if (e.scriptCode) parts.push(e.scriptCode);
-        return parts.join('\n');
-      });
-    void syncNativeExtensions(activeScripts);
-  }, [extensions, hydrated]);
 
   useEffect(() => {
     if (!hydrated) return;
@@ -567,19 +562,31 @@ export default function App() {
   }, [showToast]);
 
   const recordShieldHit = useCallback(
-    (url: string) => {
+    (url: string, targetTabId?: string) => {
       if (!settings.adBlockEnabled || !url) return;
+      // On native Android Capacitor WebView, real-time subresource blocks arrive via shieldBlocked events.
+      if (hasNativeOrvixWebView()) return;
       let hash = 0;
       for (let i = 0; i < url.length; i++) {
         hash = (hash * 31 + url.charCodeAt(i)) % 97;
       }
       const adsIncrement = 1 + (hash % 3);
       const trackersIncrement = settings.blockTrackers ? 1 + (hash % 4) : 0;
+      const totalPageBlocked = adsIncrement + trackersIncrement;
       setShieldStats((prev) => ({
         ...prev,
         adsBlocked: prev.adsBlocked + adsIncrement,
         trackersBlocked: prev.trackersBlocked + trackersIncrement,
       }));
+      if (targetTabId) {
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.id === targetTabId
+              ? { ...t, pageBlockedCount: (t.pageBlockedCount ?? 0) + totalPageBlocked }
+              : t
+          )
+        );
+      }
     },
     [settings.adBlockEnabled, settings.blockTrackers]
   );
@@ -608,9 +615,25 @@ export default function App() {
   );
 
   const startFileDownload = useCallback(
-    (fileUrl: string, schedule = false) => {
-      const { filename, extension, category } = extractDownloadMetadata(fileUrl);
-      const totalBytes = estimateBytesForExtension(extension);
+    (
+      fileUrl: string,
+      schedule = false,
+      options?: {
+        filename?: string;
+        totalBytes?: number;
+        skipNativeTrigger?: boolean;
+        referer?: string;
+      }
+    ) => {
+      const meta = extractDownloadMetadata(fileUrl);
+      const filename = options?.filename?.trim() || meta.filename;
+      const dotIdx = filename.lastIndexOf('.');
+      const extension =
+        dotIdx >= 0 ? filename.slice(dotIdx + 1).toLowerCase() : meta.extension;
+      const totalBytes =
+        options?.totalBytes && options.totalBytes > 0
+          ? options.totalBytes
+          : estimateBytesForExtension(extension);
       const id = `dl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       const threads = Math.max(1, settings.downloadThreads || 8);
       const entry: DownloadItem = {
@@ -618,7 +641,7 @@ export default function App() {
         filename,
         url: fileUrl,
         extension,
-        category,
+        category: categorizeExtension(extension),
         timestamp: Date.now(),
         status: schedule ? 'scheduled' : 'active',
         progress: 0,
@@ -633,11 +656,22 @@ export default function App() {
       if (schedule) {
         showToast(`Scheduled ${filename}`);
       } else {
-        showToast(`Downloading ${filename} (${threads} threads)`);
-        void triggerFileDownload(fileUrl, filename);
+        showToast(`Downloading ${filename}`);
+        if (!options?.skipNativeTrigger) {
+          const currentTab = tabsRef.current.find(
+            (t) => t.id === activeTabIdRef.current
+          );
+          const referer =
+            options?.referer ||
+            settings.customReferer ||
+            (currentTab?.url && /^https?:\/\//i.test(currentTab.url)
+              ? currentTab.url
+              : undefined);
+          void triggerFileDownload(fileUrl, filename, referer);
+        }
       }
     },
-    [settings.downloadThreads, showToast]
+    [settings.downloadThreads, settings.customReferer, showToast]
   );
 
   // Sync native Android WebView navigation, title, loading, and download events back to Orvix tabs
@@ -652,6 +686,7 @@ export default function App() {
                   ...t,
                   url: url || t.url,
                   isLoading: true,
+                  pageBlockedCount: 0,
                 }
               : t
           )
@@ -690,9 +725,13 @@ export default function App() {
           prev.map((t) => (t.id === tabId ? { ...t, title } : t))
         );
       },
-      onDownloadRequested: ({ url }) => {
+      onDownloadRequested: ({ url, filename, contentLength, nativeHandled }) => {
         if (url) {
-          startFileDownload(url, false);
+          startFileDownload(url, false, {
+            filename,
+            totalBytes: contentLength,
+            skipNativeTrigger: Boolean(nativeHandled),
+          });
         }
       },
     });
@@ -846,13 +885,21 @@ export default function App() {
       if (settings.adBlockEnabled) {
         const blockReason = classifyBlockedUrl(
           targetUrl,
-          settings.customBlockedDomains
+          settings.customBlockedDomains,
+          settings.whitelistedDomains
         );
         if (blockReason) {
           setShieldStats((prev) => ({
             ...prev,
             adsBlocked: prev.adsBlocked + 1,
           }));
+          setTabs((prev) =>
+            prev.map((t) =>
+              t.id === activeTab.id
+                ? { ...t, pageBlockedCount: (t.pageBlockedCount ?? 0) + 1 }
+                : t
+            )
+          );
           showToast(
             blockReason === 'redirect'
               ? 'Blocked redirect'
@@ -889,13 +936,14 @@ export default function App() {
             isSuspended: false,
             forceIframe: false,
             reloadKey: tab.reloadKey + 1,
+            pageBlockedCount: 0,
           };
         })
       );
 
       recordHistoryVisit(targetUrl, title, activeTab.isIncognito);
-      if (!isInternalBrowserUrl(targetUrl)) {
-        recordShieldHit(targetUrl);
+      if (!isInternalBrowserUrl(targetUrl) && !isDomainWhitelisted(targetUrl, settings.whitelistedDomains)) {
+        recordShieldHit(targetUrl, activeTab.id);
       }
     },
     [
@@ -904,6 +952,7 @@ export default function App() {
       settings.httpsOnlyMode,
       settings.adBlockEnabled,
       settings.customBlockedDomains,
+      settings.whitelistedDomains,
       startFileDownload,
       recordHistoryVisit,
       recordShieldHit,
@@ -927,7 +976,8 @@ export default function App() {
       if (settings.adBlockEnabled) {
         const blockReason = classifyBlockedUrl(
           url,
-          settings.customBlockedDomains
+          settings.customBlockedDomains,
+          settings.whitelistedDomains
         );
         if (blockReason) {
           setShieldStats((prev) => ({
@@ -951,13 +1001,16 @@ export default function App() {
       setTabs((prev) => [...prev, nextTab]);
       setActiveTabId(nextTab.id);
       recordHistoryVisit(url, nextTab.title, nextTab.isIncognito);
-      recordShieldHit(url);
+      if (!isInternalBrowserUrl(url) && !isDomainWhitelisted(url, settings.whitelistedDomains)) {
+        recordShieldHit(url, nextTab.id);
+      }
     },
     [
       activeTab?.isIncognito,
       settings.httpsOnlyMode,
       settings.adBlockEnabled,
       settings.customBlockedDomains,
+      settings.whitelistedDomains,
       navigateActiveTab,
       startFileDownload,
       recordHistoryVisit,
@@ -1280,6 +1333,7 @@ export default function App() {
           historyIndex: nextStack.length - 1,
           isLoading: false,
           forceIframe: false,
+          pageBlockedCount: 0,
         };
       })
     );
@@ -1376,44 +1430,6 @@ export default function App() {
     setActiveTabId(downloadsTab.id);
   }, [tabs, activeTab?.isIncognito, handleSelectTab]);
 
-  const handleOpenExtensionsTab = useCallback(() => {
-    const existing = tabs.find(
-      (t) =>
-        isExtensionsInternalUrl(t.url) &&
-        t.isIncognito === (activeTab?.isIncognito ?? false)
-    );
-    if (existing) {
-      handleSelectTab(existing.id);
-      return;
-    }
-    const extensionsTab = createTab(
-      activeTab?.isIncognito ?? false,
-      INTERNAL_EXTENSIONS_URL
-    );
-    setTabs((prev) => [...prev, extensionsTab]);
-    setActiveTabId(extensionsTab.id);
-  }, [tabs, activeTab?.isIncognito, handleSelectTab]);
-
-  const handleOpenChromeWebStore = useCallback(() => {
-    updateSettings({
-      desktopSite: true,
-      userAgent: 'desktop-windows',
-    });
-    const storeTab = createTab(
-      activeTab?.isIncognito ?? false,
-      CHROME_WEB_STORE_URL
-    );
-    setTabs((prev) => [...prev, storeTab]);
-    setActiveTabId(storeTab.id);
-    recordHistoryVisit(CHROME_WEB_STORE_URL, storeTab.title, storeTab.isIncognito);
-    showToast('Opened Chrome Web Store (Desktop UA enabled)');
-  }, [
-    activeTab?.isIncognito,
-    updateSettings,
-    recordHistoryVisit,
-    showToast,
-  ]);
-
   const handleOpenSheet = useCallback(
     (sheet: ActiveSheet) => {
       if (sheet === 'bookmarks') {
@@ -1468,7 +1484,11 @@ export default function App() {
         );
       } else {
         setTabs((prev) =>
-          prev.map((t) => (t.id === activeTab.id ? { ...t, isLoading: true } : t))
+          prev.map((t) =>
+            t.id === activeTab.id
+              ? { ...t, isLoading: true, pageBlockedCount: 0 }
+              : t
+          )
         );
         void nativeWebViewReload(activeTab.id);
       }
@@ -1481,7 +1501,12 @@ export default function App() {
         if (t.isLoading) {
           return { ...t, isLoading: false };
         }
-        return { ...t, isLoading: true, reloadKey: t.reloadKey + 1 };
+        return {
+          ...t,
+          isLoading: true,
+          reloadKey: t.reloadKey + 1,
+          pageBlockedCount: 0,
+        };
       })
     );
   }, [activeTab]);
@@ -1732,11 +1757,61 @@ export default function App() {
     [showToast]
   );
 
-  const totalBlocked = shieldStats.adsBlocked + shieldStats.trackersBlocked;
-  const activeExtensionCount = useMemo(
-    () => extensions.filter((e) => e.enabled).length,
-    [extensions]
-  );
+  const isCurrentSiteWhitelisted = useMemo(() => {
+    if (!activeTab?.url || isInternalBrowserUrl(activeTab.url)) return false;
+    return isDomainWhitelisted(activeTab.url, settings.whitelistedDomains);
+  }, [activeTab?.url, settings.whitelistedDomains]);
+
+  const handleToggleWhitelistCurrentSite = useCallback(() => {
+    if (!activeTab?.url || isInternalBrowserUrl(activeTab.url)) return;
+    const host = normalizeDomainToken(activeTab.url).replace(/^www\./, '');
+    if (!host) return;
+    const currentlyWhitelisted = isDomainWhitelisted(
+      host,
+      settings.whitelistedDomains
+    );
+    const nextWhitelist = currentlyWhitelisted
+      ? settings.whitelistedDomains.filter((d) => {
+          const clean = normalizeDomainToken(d).replace(/^www\./, '');
+          return clean !== host && !host.endsWith(`.${clean}`);
+        })
+      : Array.from(new Set([host, ...settings.whitelistedDomains]));
+
+    updateSettings({ whitelistedDomains: nextWhitelist });
+    void syncNativeAdBlock(settings.adBlockEnabled, {
+      blockPopups: settings.blockPopupsAndRedirects,
+      antiFingerprint: settings.antiFingerprint,
+      customBlockedDomains: settings.customBlockedDomains,
+      whitelistedDomains: nextWhitelist,
+    }).then(() => {
+      if (hasNativeOrvixWebView()) {
+        void nativeWebViewReload(activeTab.id);
+      }
+    });
+
+    setTabs((prev) =>
+      prev.map((t) =>
+        t.id === activeTab.id
+          ? { ...t, pageBlockedCount: 0, reloadKey: t.reloadKey + 1 }
+          : t
+      )
+    );
+    showToast(
+      currentlyWhitelisted
+        ? `AdBlocker re-enabled for ${host}`
+        : `Whitelisted ${host} — reloading`
+    );
+  }, [
+    activeTab?.id,
+    activeTab?.url,
+    settings.adBlockEnabled,
+    settings.blockPopupsAndRedirects,
+    settings.antiFingerprint,
+    settings.customBlockedDomains,
+    settings.whitelistedDomains,
+    updateSettings,
+    showToast,
+  ]);
 
   const canGoBack = Boolean(activeTab && activeTab.historyIndex > 0);
   const canGoForward = Boolean(
@@ -1803,7 +1878,7 @@ export default function App() {
         />
       )}
 
-      {/* Full-Height Primary Viewport: Clean #121516 New Tab Canvas, Internal Downloads/Extensions Tabs, OR Embedded Web Page */}
+      {/* Full-Height Primary Viewport: Clean #121516 New Tab Canvas, Internal Downloads Tab, OR Embedded Web Page */}
       {activeTab && activeTab.url === '' ? (
         <HomePage
           isIncognito={activeTab.isIncognito}
@@ -1848,32 +1923,6 @@ export default function App() {
             }
           }}
         />
-      ) : activeTab && isExtensionsInternalUrl(activeTab.url) ? (
-        <ExtensionsPage
-          isIncognito={activeTab.isIncognito}
-          extensions={extensions}
-          onOpenChromeWebStore={handleOpenChromeWebStore}
-          onToggleExtension={(id) =>
-            setExtensions((prev) =>
-              prev.map((e) => (e.id === id ? { ...e, enabled: !e.enabled } : e))
-            )
-          }
-          onImportExtensionPackage={(ext) => {
-            setExtensions((prev) => [ext, ...prev]);
-            showToast(`Installed ${ext.name}`);
-          }}
-          onRemoveExtension={(id) => {
-            setExtensions((prev) => prev.filter((e) => e.id !== id));
-            showToast('Extension removed');
-          }}
-          onClosePage={() => {
-            if (tabs.length > 1 && !activeTab.isPinned) {
-              handleCloseTab(activeTab.id);
-            } else {
-              handleHome();
-            }
-          }}
-        />
       ) : activeTab ? (
         <WebViewport
           tabId={activeTab.id}
@@ -1892,6 +1941,7 @@ export default function App() {
           customUserAgent={settings.customUserAgent}
           customReferer={settings.customReferer}
           adBlockEnabled={settings.adBlockEnabled}
+          whitelistedDomains={settings.whitelistedDomains}
           blockPopupsAndRedirects={settings.blockPopupsAndRedirects}
           antiFingerprint={settings.antiFingerprint}
           forceDarkMode={settings.forceDarkMode}
@@ -1959,8 +2009,8 @@ export default function App() {
             bookmarkCount={bookmarks.length}
             downloadCount={downloads.length}
             historyCount={history.length}
-            activeExtensionCount={activeExtensionCount}
-            totalBlocked={totalBlocked}
+            pageBlockedCount={activeTab.pageBlockedCount ?? 0}
+            isCurrentSiteWhitelisted={isCurrentSiteWhitelisted}
             canInstallPwa={Boolean(deferredInstallPrompt)}
             onClose={() => setActiveSheet(null)}
             onBack={handleBack}
@@ -1973,15 +2023,15 @@ export default function App() {
             onToggleAdBlock={() => {
               const next = !settings.adBlockEnabled;
               updateSettings({ adBlockEnabled: next });
-              showToast(next ? 'Ads Block / Shield enabled' : 'Ads Block / Shield paused');
+              showToast(next ? 'AdBlocker enabled' : 'AdBlocker paused');
             }}
+            onToggleWhitelistCurrentSite={handleToggleWhitelistCurrentSite}
             onToggleTheme={() =>
               updateSettings({
                 theme: settings.theme === 'dark' ? 'light' : 'dark',
               })
             }
             onOpenDownloadsTab={handleOpenDownloadsTab}
-            onOpenExtensionsTab={handleOpenExtensionsTab}
             onOpenSheet={handleOpenSheet}
             onTranslatePage={handleTranslatePage}
           />

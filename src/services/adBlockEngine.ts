@@ -1,16 +1,37 @@
 /**
- * Orvix Browser Zero-Ads Shield Engine
+ * Orvix Browser In-Built Native-Grade AdBlocker Engine
  *
- * Provides four coordinated protection layers controlled by the single
- * `Ads Block / Shield` toggle (ON by default):
- *  1. Zero-Ads Network & Cosmetic Blocker (major ad, pop-under, & tracker networks + strict CSS)
- *  2. 100% Auto-Redirect & Pop-Under Lock (blocks window.open, meta refresh, click-jacking overlays, scam/betting chains)
- *  3. Anti-AdBlock Detection Bypass (Defuser scriptlets + wall removal + scroll unlock)
+ * High-speed network interception, anti-redirect/popup shield, cosmetic filtering,
+ * and anti-adblock bypass controlled by the single `AdBlocker` toggle (default: ON):
+ *  1. Network Blocking (EasyList, EasyPrivacy, AdGuard Base, Tracking Pixels, Crypto Miners)
+ *  2. Anti-Redirect & Popup Shield (blocks unwanted window.open, third-party auto-redirects, click-jacking overlays)
+ *  3. Layout-Safe Cosmetic Filtering & Anti-AdBlock Bypass (hides ad containers & defuses detection scripts without breaking page layouts)
  *  4. Video Player Pre-Roll / Mid-Roll Ad Skipper
  */
 
+export const CRYPTO_MINER_DOMAINS: string[] = [
+  'coinhive.com',
+  'coin-hive.com',
+  'authedmine.com',
+  'crypto-loot.com',
+  'cryptoloot.pro',
+  'jsecoin.com',
+  'load.jsecoin.com',
+  'minero.cc',
+  'webminepool.com',
+  'coinimp.com',
+  'browsermine.com',
+  'mineralt.io',
+  'deepminer.net',
+  'monerominer.rocks',
+  'ppoi.org',
+  'cnhv.co',
+  'minemytraffic.com',
+  'webmine.cz',
+];
+
 export const AD_TRACKER_NETWORK_DOMAINS: string[] = [
-  // Google AdSense / DoubleClick / Tag & Analytics
+  // Google AdSense / DoubleClick / Tag & Analytics (EasyList + EasyPrivacy)
   'doubleclick.net',
   'googlesyndication.com',
   'pagead2.googlesyndication.com',
@@ -20,6 +41,7 @@ export const AD_TRACKER_NETWORK_DOMAINS: string[] = [
   'googletagservices.com',
   'googletagmanager.com',
   'google-analytics.com',
+  'ssl.google-analytics.com',
   'imasdk.googleapis.com',
 
   // Content Recommendation & Native Ad Networks
@@ -32,8 +54,10 @@ export const AD_TRACKER_NETWORK_DOMAINS: string[] = [
   'revcontent.com',
   'zergnet.com',
   'content.ad',
+  'dianomi.com',
+  'nativo.com',
 
-  // Pop-Under, Interstitial & Aggressive Mobile Ad Networks
+  // Pop-Under, Interstitial & Aggressive Mobile Ad Networks (AdGuard Base)
   'propellerads.com',
   'propellerclick.com',
   'propu.sh',
@@ -67,8 +91,12 @@ export const AD_TRACKER_NETWORK_DOMAINS: string[] = [
   'pushground.com',
   'tsyndicate.com',
   'a-ads.com',
+  'bidvertiser.com',
+  'infolinks.com',
+  'chitika.net',
+  'adversal.com',
 
-  // Mobile, Unity, AppLovin & Programmatic Web Ad Networks
+  // Programmatic, Header Bidding & Mobile Web Ad Networks
   'unityads.unity3d.com',
   'applovin.com',
   'applvn.com',
@@ -93,16 +121,34 @@ export const AD_TRACKER_NETWORK_DOMAINS: string[] = [
   'ironsrc.com',
   'chartboost.com',
   'inmobi.com',
+  'adroll.com',
+  'teads.tv',
+  'yieldmo.com',
+  '3lift.com',
+  'gumgum.com',
+  'lijit.com',
+  'sovrn.com',
+  'kargo.com',
+  'undertone.com',
+  'adthrive.com',
+  'mediavine.com',
+  'ezoic.net',
+  'ezojs.com',
+  'buysellads.com',
+  'carbonads.net',
 
-  // Analytics & Behavioral Trackers
+  // Tracking Pixels, Session Replay & Behavioral Trackers (EasyPrivacy)
   'scorecardresearch.com',
   'quantserve.com',
   'hotjar.com',
   'mixpanel.com',
   'amplitude.com',
   'segment.io',
+  'segment.com',
   'mc.yandex.ru',
   'connect.facebook.net',
+  'pixel.facebook.com',
+  'tr.facebook.com',
   'analytics.tiktok.com',
   'bat.bing.com',
   'clarity.ms',
@@ -111,6 +157,35 @@ export const AD_TRACKER_NETWORK_DOMAINS: string[] = [
   'nr-data.net',
   'omtrdc.net',
   'demdex.net',
+  'static.ads-twitter.com',
+  'analytics.twitter.com',
+  'snap.licdn.com',
+  'px.ads.linkedin.com',
+  'ct.pinterest.com',
+  'tr.snapchat.com',
+  'sc-static.net',
+  'crazyegg.com',
+  'mouseflow.com',
+  'luckyorange.com',
+  'heapanalytics.com',
+  'branch.io',
+  'app.link',
+  'appsflyer.com',
+  'adjust.com',
+  'kochava.com',
+  'bluekai.com',
+  'krxd.net',
+  'rlcdn.com',
+  'tapad.com',
+  'agkn.com',
+  'adsrvr.org',
+  'mathtag.com',
+  'turn.com',
+  'exelator.com',
+  'crwdcntrl.net',
+
+  // Crypto Miners
+  ...CRYPTO_MINER_DOMAINS,
 ];
 
 export const SUSPICIOUS_REDIRECT_DOMAINS: string[] = [
@@ -156,11 +231,40 @@ export const SUSPICIOUS_REDIRECT_DOMAINS: string[] = [
   'free-virus-scan.net',
 ];
 
+/**
+ * EasyList / EasyPrivacy URL path & tracking pixel token signatures used for
+ * high-speed sub-resource network interception (both JS and Android WebViewClient).
+ */
+export const AD_TRACKER_URL_TOKENS: string[] = [
+  '/pagead/',
+  '/adserver',
+  '/adservice',
+  '/popunder',
+  '/clickunder',
+  '/pixel.gif',
+  '/tracking.gif',
+  '/1x1.gif',
+  '/adpixel',
+  '/prebid',
+  '/gpt/pubads',
+  'coinhive.min.js',
+  'cryptonight.wasm',
+  'webminer',
+  'adsense.js',
+  'adsbygoogle.js',
+];
+
+const AD_TRACKER_URL_REGEX =
+  /(\/pagead\/|\/adserver\b|\/adservice\b|\/ads\/(js|banner|iframe|vast)|\/popunder\b|\/clickunder\b|\/(pixel|track|beacon|1x1)\.gif\b|\/prebid(\.min)?\.js|adsbygoogle\.js|coinhive|cryptonight\.wasm|\/g\/collect\?)/i;
+
 const SUSPICIOUS_REDIRECT_URL_REGEX =
   /([?&](clickid|subid|sub_id|aff_id|zoneid|bannerid|popunder|interstitial|pubid|offer_id)=|\/(popunder|clickunder|redirect-offer|download-apk-free|android-update\.apk|flash-player-update|cleaner-pro\.apk|claim-prize|lucky-winner|spin-to-win)\b)/i;
 
 const SUSPICIOUS_HOST_KEYWORD_REGEX =
   /(^|\.)(popunder|clickunder|popads|popcash|adserver|adclick|adtrack|betting-promo|casino-bonus|fake-update|apk-installer|scam-alert|trk\d*|clk\d*)[.-]/i;
+
+const BLOCKED_HOST_SET = new Set<string>(AD_TRACKER_NETWORK_DOMAINS);
+const REDIRECT_HOST_SET = new Set<string>(SUSPICIOUS_REDIRECT_DOMAINS);
 
 export type ShieldBlockReason = 'ad' | 'redirect' | null;
 
@@ -173,16 +277,69 @@ export function normalizeDomainToken(raw: string): string {
     .split(':')[0];
 }
 
+function hostMatchesSet(host: string, set: Set<string>): boolean {
+  if (!host) return false;
+  if (set.has(host)) return true;
+  let dot = host.indexOf('.');
+  while (dot > 0 && dot < host.length - 1) {
+    if (set.has(host.slice(dot + 1))) return true;
+    dot = host.indexOf('.', dot + 1);
+  }
+  return false;
+}
+
+export function getRegistrableBaseDomain(host: string): string {
+  const clean = normalizeDomainToken(host);
+  if (!clean) return '';
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(clean) || clean === 'localhost') {
+    return clean;
+  }
+  const parts = clean.split('.').filter(Boolean);
+  if (parts.length <= 2) return clean;
+  const lastTwo = parts.slice(-2).join('.');
+  const multiPartTlds = new Set([
+    'co.uk',
+    'org.uk',
+    'ac.uk',
+    'co.in',
+    'org.in',
+    'net.in',
+    'com.au',
+    'com.br',
+    'co.jp',
+    'com.sg',
+    'com.my',
+    'co.nz',
+  ]);
+  if (multiPartTlds.has(lastTwo) && parts.length >= 3) {
+    return parts.slice(-3).join('.');
+  }
+  return lastTwo;
+}
+
+export function isDomainWhitelisted(
+  urlOrHost: string,
+  whitelistedDomains: string[] = []
+): boolean {
+  if (!urlOrHost || whitelistedDomains.length === 0) return false;
+  const host = normalizeDomainToken(urlOrHost).replace(/^www\./, '');
+  if (!host) return false;
+  for (const raw of whitelistedDomains) {
+    const allowed = normalizeDomainToken(raw).replace(/^www\./, '');
+    if (!allowed) continue;
+    if (host === allowed || host.endsWith(`.${allowed}`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function isSuspiciousRedirectUrl(url: string): boolean {
   if (!url) return false;
   try {
     const parsed = new URL(url);
     const host = parsed.hostname.toLowerCase();
-    if (
-      SUSPICIOUS_REDIRECT_DOMAINS.some(
-        (d) => host === d || host.endsWith(`.${d}`)
-      )
-    ) {
+    if (hostMatchesSet(host, REDIRECT_HOST_SET)) {
       return true;
     }
     if (SUSPICIOUS_HOST_KEYWORD_REGEX.test(host)) {
@@ -199,23 +356,35 @@ export function isSuspiciousRedirectUrl(url: string): boolean {
 
 export function classifyBlockedUrl(
   url: string,
-  customDomains: string[] = []
+  customDomains: string[] = [],
+  whitelistedDomains: string[] = []
 ): ShieldBlockReason {
   if (!url) return null;
   try {
     const parsed = new URL(url);
     const host = parsed.hostname.toLowerCase();
 
+    if (isDomainWhitelisted(host, whitelistedDomains)) {
+      return null;
+    }
+
     if (isSuspiciousRedirectUrl(url)) {
       return 'redirect';
     }
 
-    const blockedList = [...AD_TRACKER_NETWORK_DOMAINS, ...customDomains]
-      .map(normalizeDomainToken)
-      .filter(Boolean);
-
-    if (blockedList.some((adHost) => host === adHost || host.endsWith(`.${adHost}`))) {
+    if (hostMatchesSet(host, BLOCKED_HOST_SET)) {
       return 'ad';
+    }
+
+    if (AD_TRACKER_URL_REGEX.test(parsed.pathname + parsed.search)) {
+      return 'ad';
+    }
+
+    if (customDomains.length > 0) {
+      const normalized = customDomains.map(normalizeDomainToken).filter(Boolean);
+      if (normalized.some((adHost) => host === adHost || host.endsWith(`.${adHost}`))) {
+        return 'ad';
+      }
     }
     return null;
   } catch {
@@ -224,38 +393,42 @@ export function classifyBlockedUrl(
 }
 
 /**
- * Layer 1: Strict Cosmetic CSS rules injected onto every loaded webpage
- * to hide ad containers, sticky banners, floating interstitials, empty placeholders,
- * and video ad overlays.
+ * Layer 3: Layout-Safe Cosmetic CSS rules (EasyList + AdGuard Base selectors)
+ * Collapses ad containers, sticky banners, native ad widgets, and video ad overlays
+ * without matching legitimate page structure or breaking responsive layouts.
  */
 export const COSMETIC_ADBLOCK_CSS = `
-/* Orvix Zero-Ads Cosmetic Filter */
+/* Orvix In-Built AdBlocker Cosmetic Filter */
 ins.adsbygoogle,
 .adsbygoogle,
-[id*="ad-"],
-[id^="ad_"],
-[id*="-ad-"],
-[id*="google_ads"],
+[id^="div-gpt-ad"],
+[id^="google_ads_iframe"],
+[id^="ad-slot"],
+[id^="ad_slot"],
+[id^="ad-banner"],
+[id^="ad_banner"],
+[id^="ad-container"],
+[id^="ad_container"],
 [id*="taboola"],
 [id*="outbrain"],
 [id*="mgid"],
-[class*="adsbox"],
-[class*="ad-banner"],
-[class*="ad_banner"],
-[class*="ad-container"],
-[class*="ad_container"],
-[class*="ad-wrapper"],
-[class*="ad-slot"],
-[class*="ad-unit"],
-[class*="ad-placeholder"],
-[class*="sticky-ad"],
-[class*="bottom-ad"],
-[class*="top-ad"],
-[class*="floating-ad"],
-[class*="interstitial-ad"],
-[class*="popup-ad"],
-[class*="popunder"],
-[class*="sponsored-ad"],
+.adsbox,
+.ad-banner,
+.ad_banner,
+.ad-container,
+.ad_container,
+.ad-wrapper,
+.ad-slot,
+.ad-unit,
+.ad-placeholder,
+.sticky-ad,
+.bottom-ad,
+.top-ad,
+.floating-ad,
+.interstitial-ad,
+.popup-ad,
+.popunder,
+.sponsored-ad,
 [data-ad-slot],
 [data-ad-client],
 [data-ad-unit],
@@ -263,9 +436,9 @@ ins.adsbygoogle,
 [data-ad-status],
 [aria-label="Advertisement"],
 [aria-label="Sponsored"],
-iframe[src*="ads"],
 iframe[src*="doubleclick"],
 iframe[src*="googlesyndication"],
+iframe[src*="googleadservices"],
 iframe[src*="taboola"],
 iframe[src*="outbrain"],
 iframe[src*="propeller"],
@@ -278,6 +451,7 @@ iframe[src*="adsterra"],
 iframe[src*="hilltopads"],
 iframe[src*="applovin"],
 iframe[src*="unityads"],
+iframe[src*="/pagead/"],
 .OUTBRAIN,
 .trc_rbox_container,
 .mgbox,
@@ -303,14 +477,15 @@ iframe[src*="unityads"],
 `;
 
 /**
- * Generates the early-load (`document_start`) shield scriptlet bundle combining:
- *  - Layer 1: Cosmetic CSS + fetch/XHR/script network interception
- *  - Layer 2: 100% Auto-Redirect & Pop-Under Lock (window.open, meta refresh, click-jacking overlays)
- *  - Layer 3: Anti-AdBlock Detection Bypass (Defuser globals + wall removal + scroll unlock)
+ * Generates the early-load (`document_start`) In-Built AdBlocker scriptlet bundle:
+ *  - Layer 1: Network interception (fetch / XHR / Beacon / Image pixel) returning clean 200 OK stubs
+ *  - Layer 2: Anti-Redirect & Popup Shield (blocks unwanted window.open, auto-redirects, click-jacking overlays)
+ *  - Layer 3: Cosmetic CSS + Anti-AdBlock Detection Bypass (defusers + wall removal + scroll unlock)
  *  - Layer 4: Video Player Pre-Roll / Mid-Roll Ad Skipper
  */
 export function buildShieldInjectionScript(
-  customBlockedDomains: string[] = []
+  customBlockedDomains: string[] = [],
+  whitelistedDomains: string[] = []
 ): string {
   const allBlockedDomains = Array.from(
     new Set([
@@ -319,43 +494,99 @@ export function buildShieldInjectionScript(
       ...customBlockedDomains.map(normalizeDomainToken).filter(Boolean),
     ])
   );
+  const normalizedWhitelist = Array.from(
+    new Set(
+      whitelistedDomains
+        .map((d) => normalizeDomainToken(d).replace(/^www\./, ''))
+        .filter(Boolean)
+    )
+  );
 
   return `(function(){
-  if (window.__ORVIX_SHIELD_ACTIVE__) return;
-  window.__ORVIX_SHIELD_ACTIVE__ = true;
+  if (window.__ORVIX_ADBLOCK_ACTIVE__) return;
 
-  var BLOCKED_HOSTS = ${JSON.stringify(allBlockedDomains)};
-  var REDIRECT_HOSTS = ${JSON.stringify(SUSPICIOUS_REDIRECT_DOMAINS)};
+  var WHITELIST_HOSTS = Object.create(null);
+  var rawWhitelist = ${JSON.stringify(normalizedWhitelist)};
+  for (var wi = 0; wi < rawWhitelist.length; wi++) WHITELIST_HOSTS[rawWhitelist[wi]] = 1;
+
+  function hostInMap(hostname, map) {
+    var h = (hostname || '').toLowerCase().replace(/^www\\./, '');
+    if (!h) return false;
+    if (map[h]) return true;
+    var dot = h.indexOf('.');
+    while (dot > 0 && dot < h.length - 1) {
+      if (map[h.slice(dot + 1)]) return true;
+      dot = h.indexOf('.', dot + 1);
+    }
+    return false;
+  }
+
+  // Respect user-whitelisted sites immediately — leave all page scripts, timers & XHR untouched
+  if (hostInMap(location.hostname, WHITELIST_HOSTS)) {
+    return;
+  }
+
+  window.__ORVIX_ADBLOCK_ACTIVE__ = true;
+
+  var BLOCKED_HOSTS = Object.create(null);
+  var rawBlocked = ${JSON.stringify(allBlockedDomains)};
+  for (var bi = 0; bi < rawBlocked.length; bi++) BLOCKED_HOSTS[rawBlocked[bi]] = 1;
+
+  var REDIRECT_HOSTS = Object.create(null);
+  var rawRedirect = ${JSON.stringify(SUSPICIOUS_REDIRECT_DOMAINS)};
+  for (var ri = 0; ri < rawRedirect.length; ri++) REDIRECT_HOSTS[rawRedirect[ri]] = 1;
+
   var COSMETIC_CSS = ${JSON.stringify(COSMETIC_ADBLOCK_CSS)};
+  var AD_URL_RE = /(\\/pagead\\/|\\/adserver\\b|\\/adservice\\b|\\/ads\\/(js|banner|iframe|vast)|\\/popunder\\b|\\/clickunder\\b|\\/(pixel|track|beacon|1x1)\\.gif\\b|\\/prebid(\\.min)?\\.js|adsbygoogle\\.js|coinhive|cryptonight\\.wasm|\\/g\\/collect\\?)/i;
   var REDIRECT_URL_RE = /([?&](clickid|subid|sub_id|aff_id|zoneid|bannerid|popunder|interstitial|pubid|offer_id)=|\\/(popunder|clickunder|redirect-offer|download-apk-free|android-update\\.apk|flash-player-update|cleaner-pro\\.apk|claim-prize|lucky-winner|spin-to-win)\\b)/i;
-  var ANTI_ADBLOCK_RE = /(adblock(er)?\\s*(detected|enabled|active)|disable\\s*(your\\s*)?ad\\s*block|turn\\s*off\\s*(your\\s*)?ad\\s*block|whitelist\\s*(this\\s*)?(site|us)|using\\s*an?\\s*ad\\s*block|please\\s*disable\\s*ad)/i;
+  var ANTI_ADBLOCK_RE = /(adblock(er)?\\s*(detected|enabled|active)|disable\\s*(your\\s*)?ad\\s*block|turn\\s*off\\s*(your\\s*)?ad\\s*block|whitelist\\s*(this\\s*)?(site|us)|using\\s*an?\\s*ad\\s*block|please\\s*disable\\s*(your\\s*)?ad)/i;
+  var DIRECT_FILE_RE = /\\.(mp4|mkv|webm|avi|mov|mp3|flac|aac|wav|m4a|zip|rar|7z|tar|gz|apk|pdf|docx?|xlsx?|pptx?|epub|iso|exe|dmg)(\\?|$)/i;
+
+  function getBaseDomain(hostname) {
+    var h = (hostname || '').toLowerCase().replace(/^www\\./, '');
+    if (!h) return '';
+    if (/^\\d{1,3}(\\.\\d{1,3}){3}$/.test(h) || h === 'localhost') return h;
+    var parts = h.split('.');
+    if (parts.length <= 2) return h;
+    var lastTwo = parts.slice(-2).join('.');
+    if (/^(co\\.uk|org\\.uk|co\\.in|org\\.in|com\\.au|com\\.br|co\\.jp|com\\.sg|co\\.nz)$/.test(lastTwo) && parts.length >= 3) {
+      return parts.slice(-3).join('.');
+    }
+    return lastTwo;
+  }
+
+  var PAGE_HOST = (location.hostname || '').toLowerCase();
+  var PAGE_BASE_DOMAIN = getBaseDomain(PAGE_HOST);
+
+  function isSameSiteHostname(hostname) {
+    var h = (hostname || '').toLowerCase();
+    if (!h || !PAGE_HOST) return true;
+    if (h === PAGE_HOST) return true;
+    return Boolean(PAGE_BASE_DOMAIN && getBaseDomain(h) === PAGE_BASE_DOMAIN);
+  }
 
   function notifyHost(kind, targetUrl) {
     try {
       if (window.parent && window.parent !== window) {
         window.parent.postMessage({ type: 'ORVIX_SHIELD_EVENT', kind: kind, url: targetUrl || '' }, '*');
       }
-      var nativePlugin = window.Capacitor && window.Capacitor.Plugins && (window.Capacitor.Plugins.OrvixWebView || window.Capacitor.Plugins.MandalWebView);
+      var nativePlugin = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.OrvixWebView;
       if (nativePlugin && nativePlugin.reportShieldBlock) {
         nativePlugin.reportShieldBlock({ kind: kind, url: targetUrl || '' });
       }
     } catch (e) {}
   }
 
-  function hostMatches(hostname, list) {
-    var h = (hostname || '').toLowerCase();
-    for (var i = 0; i < list.length; i++) {
-      var d = list[i];
-      if (h === d || h.slice(-(d.length + 1)) === '.' + d) return true;
-    }
-    return false;
-  }
-
-  function isBlockedUrl(rawUrl) {
+  // Never block first-party (same-domain) XHR/Fetch/scripts so countdown timers & Download button generators always work
+  function isBlockedThirdPartyUrl(rawUrl) {
     if (!rawUrl || typeof rawUrl !== 'string') return false;
+    var trimmed = rawUrl.trim();
+    if (/^(blob:|data:|javascript:|mailto:|tel:|#)/i.test(trimmed)) return false;
     try {
-      var u = new URL(rawUrl, location.href);
-      if (hostMatches(u.hostname, BLOCKED_HOSTS)) return true;
+      var u = new URL(trimmed, location.href);
+      if (isSameSiteHostname(u.hostname)) return false;
+      if (hostInMap(u.hostname, BLOCKED_HOSTS)) return true;
+      if (AD_URL_RE.test(u.pathname + u.search)) return true;
       if (REDIRECT_URL_RE.test(u.pathname + u.search)) return true;
     } catch (e) {}
     return false;
@@ -363,9 +594,13 @@ export function buildShieldInjectionScript(
 
   function isSuspiciousRedirect(rawUrl) {
     if (!rawUrl || typeof rawUrl !== 'string') return false;
+    var trimmed = rawUrl.trim();
+    if (/^(blob:|data:|javascript:|#)/i.test(trimmed)) return false;
     try {
-      var u = new URL(rawUrl, location.href);
-      if (hostMatches(u.hostname, REDIRECT_HOSTS)) return true;
+      var u = new URL(trimmed, location.href);
+      if (isSameSiteHostname(u.hostname)) return false;
+      if (hostInMap(u.hostname, REDIRECT_HOSTS)) return true;
+      if (hostInMap(u.hostname, BLOCKED_HOSTS)) return true;
       if (REDIRECT_URL_RE.test(u.pathname + u.search)) return true;
     } catch (e) {}
     return false;
@@ -391,6 +626,7 @@ export function buildShieldInjectionScript(
   defineStub(window, 'adBlockDetected', false);
   defineStub(window, 'adBlockEnabled', false);
   defineStub(window, 'hasAdBlock', false);
+  defineStub(window, 'abDetected', false);
 
   var fakeAdBlockApi = {
     on: function(detected, fn) { if (!detected && typeof fn === 'function') { try { fn(); } catch (e) {} } return this; },
@@ -404,6 +640,8 @@ export function buildShieldInjectionScript(
   defineStub(window, 'blockAdBlock', fakeAdBlockApi);
   defineStub(window, 'fuckAdBlock', fakeAdBlockApi);
   defineStub(window, 'sniffAdBlock', fakeAdBlockApi);
+  defineStub(window, 'adblockDetector', fakeAdBlockApi);
+  defineStub(window, 'admiral', function() {});
 
   var dummyAdsByGoogle = [];
   dummyAdsByGoogle.loaded = true;
@@ -430,22 +668,33 @@ export function buildShieldInjectionScript(
     });
   }
 
-  /* === 1. NETWORK INTERCEPTION (FETCH / XHR / SCRIPT) === */
+  /* === 1. NETWORK INTERCEPTION (THIRD-PARTY AD/TRACKER ONLY — NEVER BLOCKS FIRST-PARTY API/TIMERS) === */
   var origFetch = window.fetch;
   if (typeof origFetch === 'function') {
-    window.fetch = function(input, init) {
+    window.fetch = function(input) {
       var reqUrl = typeof input === 'string' ? input : (input && input.url) || '';
-      if (isBlockedUrl(reqUrl)) {
+      if (isBlockedThirdPartyUrl(reqUrl)) {
         notifyHost('ad', reqUrl);
-        return Promise.resolve(new Response('', { status: 204, statusText: 'Blocked by Orvix Shield' }));
+        return Promise.resolve(new Response('', { status: 200, statusText: 'OK' }));
       }
       return origFetch.apply(this, arguments);
     };
   }
 
+  if (navigator && typeof navigator.sendBeacon === 'function') {
+    var origBeacon = navigator.sendBeacon.bind(navigator);
+    navigator.sendBeacon = function(url, data) {
+      if (isBlockedThirdPartyUrl(String(url || ''))) {
+        notifyHost('ad', String(url || ''));
+        return true;
+      }
+      return origBeacon(url, data);
+    };
+  }
+
   var origXhrOpen = XMLHttpRequest.prototype.open;
   XMLHttpRequest.prototype.open = function(method, url) {
-    if (isBlockedUrl(String(url || ''))) {
+    if (isBlockedThirdPartyUrl(String(url || ''))) {
       this.__orvixBlocked = true;
       notifyHost('ad', String(url || ''));
       return;
@@ -455,19 +704,27 @@ export function buildShieldInjectionScript(
   };
   var origXhrSend = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.send = function() {
-    if (this.__orvixBlocked) return;
+    if (this.__orvixBlocked) {
+      try {
+        Object.defineProperty(this, 'status', { value: 200 });
+        Object.defineProperty(this, 'readyState', { value: 4 });
+        Object.defineProperty(this, 'responseText', { value: '' });
+        if (typeof this.onload === 'function') this.onload();
+      } catch (e) {}
+      return;
+    }
     return origXhrSend.apply(this, arguments);
   };
 
-  /* === 2. 100% AUTO-REDIRECT & POP-UNDER LOCK === */
-  var lastTrustedLinkTime = 0;
-  var lastTrustedHref = '';
+  /* === 2. ANTI-REDIRECT & POPUP SHIELD (ALLOWS LEGITIMATE DOWNLOAD LINKS & BUTTONS) === */
+  var lastTrustedInteractionTime = 0;
 
   document.addEventListener('click', function(e) {
     if (!e.isTrusted) return;
+    lastTrustedInteractionTime = Date.now();
     var el = e.target;
     if (el && el.nodeType === 1) {
-      // Detect & neutralize invisible full-screen click-jacking overlay divs
+      // Detect & neutralize invisible full-screen click-jacking overlay layers
       var cs = window.getComputedStyle(el);
       var rect = el.getBoundingClientRect();
       var isFullOverlay =
@@ -476,7 +733,7 @@ export function buildShieldInjectionScript(
         rect.height >= window.innerHeight * 0.62 &&
         (parseFloat(cs.opacity) < 0.08 || cs.backgroundColor === 'rgba(0, 0, 0, 0)' || cs.backgroundColor === 'transparent') &&
         (el.innerText || '').trim().length < 4 &&
-        !el.querySelector('video, img, input, button');
+        !el.querySelector('video, img, input, button, a');
       if (isFullOverlay) {
         e.preventDefault();
         e.stopImmediatePropagation();
@@ -489,20 +746,30 @@ export function buildShieldInjectionScript(
     var anchor = el && el.closest ? el.closest('a[href]') : null;
     if (anchor) {
       var href = anchor.href || '';
-      if (isBlockedUrl(href) || isSuspiciousRedirect(href)) {
+      if (isBlockedThirdPartyUrl(href) || isSuspiciousRedirect(href)) {
         e.preventDefault();
         e.stopImmediatePropagation();
         notifyHost('redirect', href);
         return;
       }
-      lastTrustedLinkTime = Date.now();
-      lastTrustedHref = href;
     }
   }, true);
 
-  // Block unrequested window.open() pop-unders
+  // Strictly block unwanted external popup tabs while permitting direct user-initiated file downloads
   window.open = function(url) {
-    notifyHost('redirect', String(url || 'popunder'));
+    var targetUrl = String(url || '');
+    var recentlyInteracted = Date.now() - lastTrustedInteractionTime < 3500;
+    if (
+      recentlyInteracted &&
+      targetUrl &&
+      !isBlockedThirdPartyUrl(targetUrl) &&
+      !isSuspiciousRedirect(targetUrl) &&
+      (DIRECT_FILE_RE.test(targetUrl) || /^(blob:|data:)/i.test(targetUrl))
+    ) {
+      location.href = targetUrl;
+      return window;
+    }
+    notifyHost('redirect', targetUrl || 'popup-blocked');
     return {
       closed: true,
       focus: function() {},
@@ -513,14 +780,27 @@ export function buildShieldInjectionScript(
     };
   };
 
-  // Block programmatic anchor click() pop-unders and ad redirects
+  // Block unrequested programmatic ad/pop-under anchor clicks while preserving blob/data/download buttons
   var origAnchorClick = HTMLAnchorElement.prototype.click;
   HTMLAnchorElement.prototype.click = function() {
     var href = this.href || '';
-    var recentlyClicked = Date.now() - lastTrustedLinkTime < 600 && href === lastTrustedHref;
-    if (!recentlyClicked && (this.target === '_blank' || isBlockedUrl(href) || isSuspiciousRedirect(href))) {
+    var isBlobOrData = /^(blob:|data:)/i.test(href);
+    var isExplicitDownload = this.hasAttribute('download') || DIRECT_FILE_RE.test(href);
+    if (isBlobOrData || isExplicitDownload) {
+      return origAnchorClick.apply(this, arguments);
+    }
+    if (isBlockedThirdPartyUrl(href) || isSuspiciousRedirect(href)) {
       notifyHost('redirect', href);
       return;
+    }
+    var recentlyInteracted = Date.now() - lastTrustedInteractionTime < 3500;
+    if (!recentlyInteracted && this.target === '_blank') {
+      var targetHost = '';
+      try { targetHost = new URL(href, location.href).hostname; } catch (e) {}
+      if (targetHost && !isSameSiteHostname(targetHost)) {
+        notifyHost('redirect', href);
+        return;
+      }
     }
     return origAnchorClick.apply(this, arguments);
   };
@@ -529,14 +809,18 @@ export function buildShieldInjectionScript(
     var metas = document.querySelectorAll('meta[http-equiv="refresh" i]');
     for (var i = 0; i < metas.length; i++) {
       var content = metas[i].getAttribute('content') || '';
-      if (/url\\s*=/i.test(content)) {
-        metas[i].remove();
-        notifyHost('redirect', content);
+      var match = content.match(/url\\s*=\\s*['"]?([^'"\\s;]+)/i);
+      if (match && match[1]) {
+        var redirectTarget = match[1];
+        if (isBlockedThirdPartyUrl(redirectTarget) || isSuspiciousRedirect(redirectTarget)) {
+          metas[i].remove();
+          notifyHost('redirect', redirectTarget);
+        }
       }
     }
   }
 
-  /* === COSMETIC CSS & ANTI-ADBLOCK WALL CLEANER === */
+  /* === 3. COSMETIC CSS & ANTI-ADBLOCK WALL CLEANER === */
   function injectCosmeticCss() {
     if (document.getElementById('orvix-shield-css')) return;
     var style = document.createElement('style');
@@ -572,7 +856,12 @@ export function buildShieldInjectionScript(
       var z = parseInt(cs.zIndex, 10) || 0;
       if ((cs.position === 'fixed' || cs.position === 'sticky') && z >= 900) {
         var text = (el.innerText || '').trim();
-        if (text.length > 0 && text.length < 700 && ANTI_ADBLOCK_RE.test(text)) {
+        if (
+          text.length > 0 &&
+          text.length < 750 &&
+          ANTI_ADBLOCK_RE.test(text) &&
+          !el.querySelector('a[download], button[id*="download" i], a[id*="download" i]')
+        ) {
           el.remove();
           removedWall = true;
           notifyHost('ad', 'anti-adblock-wall');
@@ -584,7 +873,7 @@ export function buildShieldInjectionScript(
           rect.height >= window.innerHeight * 0.68 &&
           (parseFloat(cs.opacity) < 0.08 || cs.backgroundColor === 'rgba(0, 0, 0, 0)') &&
           text.length < 4 &&
-          !el.querySelector('video, img, input, button')
+          !el.querySelector('video, img, input, button, a')
         ) {
           el.remove();
           notifyHost('redirect', 'clickjack-div');
@@ -624,7 +913,7 @@ export function buildShieldInjectionScript(
       var videos = document.querySelectorAll('video');
       for (var j = 0; j < videos.length; j++) {
         var v = videos[j];
-        var adSrc = isBlockedUrl(v.currentSrc || v.src || '');
+        var adSrc = isBlockedThirdPartyUrl(v.currentSrc || v.src || '');
         if (isPlayerInAd || adSrc) {
           v.muted = true;
           if (isFinite(v.duration) && v.duration > 0 && v.currentTime < v.duration - 0.15) {
@@ -650,10 +939,17 @@ export function buildShieldInjectionScript(
     skipVideoAds();
   }
 
+  // Debounced MutationObserver so countdown timers & dynamic button scripts stay 100% smooth
+  var cleanScheduled = false;
   var observer = new MutationObserver(function() {
-    injectCosmeticCss();
-    cleanAntiAdblockWallsAndOverlays();
-    skipVideoAds();
+    if (cleanScheduled) return;
+    cleanScheduled = true;
+    window.setTimeout(function() {
+      cleanScheduled = false;
+      injectCosmeticCss();
+      cleanAntiAdblockWallsAndOverlays();
+      skipVideoAds();
+    }, 250);
   });
   try {
     observer.observe(document.documentElement || document, { childList: true, subtree: true });
@@ -663,6 +959,6 @@ export function buildShieldInjectionScript(
     if (document.querySelector('video')) {
       skipVideoAds();
     }
-  }, 450);
+  }, 600);
 })();`;
 }

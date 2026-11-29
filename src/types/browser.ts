@@ -57,6 +57,7 @@ export interface BrowserTab {
   lastActiveAt?: number;
   forceIframe?: boolean;
   reloadKey: number;
+  pageBlockedCount?: number;
 }
 
 export interface ClosedTabEntry {
@@ -104,20 +105,6 @@ export interface SitePermissions {
   microphone: boolean;
 }
 
-export interface BrowserExtension {
-  id: string;
-  name: string;
-  description: string;
-  version: string;
-  enabled: boolean;
-  isCustom?: boolean;
-  packageType?: 'crx' | 'zip' | 'js' | 'builtin';
-  fileSize?: number;
-  scriptCode?: string;
-  cssCode?: string;
-  category: 'privacy' | 'appearance' | 'media' | 'utility';
-}
-
 export interface BrowserSettings {
   theme: 'dark' | 'light';
   searchEngine: SearchEngineId;
@@ -132,6 +119,7 @@ export interface BrowserSettings {
   blockCookiePrompts: boolean;
   antiFingerprint: boolean;
   customBlockedDomains: string[];
+  whitelistedDomains: string[];
   httpsOnlyMode: boolean;
   tabSleepEnabled: boolean;
   pinLockEnabled: boolean;

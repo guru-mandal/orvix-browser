@@ -10,9 +10,9 @@ import {
   Monitor,
   Shield,
   ShieldOff,
+  ShieldCheck,
   Sun,
   Moon,
-  Puzzle,
   Languages,
   Settings,
   Layers,
@@ -27,7 +27,11 @@ import {
   BrowserSettings,
   TranslateLanguage,
 } from '../types/browser';
-import { TRANSLATE_LANGUAGES } from '../constants/browser';
+import {
+  TRANSLATE_LANGUAGES,
+  extractDomain,
+  isSafeHttpUrl,
+} from '../constants/browser';
 
 interface BrowserMenuProps {
   currentUrl: string;
@@ -41,8 +45,8 @@ interface BrowserMenuProps {
   bookmarkCount: number;
   downloadCount: number;
   historyCount: number;
-  activeExtensionCount: number;
-  totalBlocked: number;
+  pageBlockedCount: number;
+  isCurrentSiteWhitelisted: boolean;
   canInstallPwa: boolean;
   onClose: () => void;
   onBack: () => void;
@@ -53,9 +57,9 @@ interface BrowserMenuProps {
   onOpenAddToHomeScreen: () => void;
   onToggleDesktopSite: () => void;
   onToggleAdBlock: () => void;
+  onToggleWhitelistCurrentSite: () => void;
   onToggleTheme: () => void;
   onOpenDownloadsTab: () => void;
-  onOpenExtensionsTab: () => void;
   onOpenSheet: (sheet: ActiveSheet) => void;
   onTranslatePage: (lang: TranslateLanguage) => void;
 }
@@ -72,8 +76,8 @@ export const BrowserMenu: React.FC<BrowserMenuProps> = ({
   bookmarkCount,
   downloadCount,
   historyCount,
-  activeExtensionCount,
-  totalBlocked,
+  pageBlockedCount,
+  isCurrentSiteWhitelisted,
   canInstallPwa,
   onClose,
   onBack,
@@ -84,14 +88,16 @@ export const BrowserMenu: React.FC<BrowserMenuProps> = ({
   onOpenAddToHomeScreen,
   onToggleDesktopSite,
   onToggleAdBlock,
+  onToggleWhitelistCurrentSite,
   onToggleTheme,
   onOpenDownloadsTab,
-  onOpenExtensionsTab,
   onOpenSheet,
   onTranslatePage,
 }) => {
   const [translateExpanded, setTranslateExpanded] = useState(false);
   const backAvailable = canGoBack || (settings.closeTabOnBack && tabCount > 1);
+  const canWhitelistCurrentSite = isSafeHttpUrl(currentUrl);
+  const currentHostLabel = canWhitelistCurrentSite ? extractDomain(currentUrl) : '';
 
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-end p-2 pt-[46px] sm:pr-3">
@@ -263,31 +269,42 @@ export const BrowserMenu: React.FC<BrowserMenuProps> = ({
             meta={`${historyCount}`}
             onClick={() => onOpenSheet('history')}
           />
-          <MenuActionRow
-            icon={<Puzzle className="w-[18px] h-[18px] text-emerald-500" />}
-            label="Extensions"
-            meta={`${activeExtensionCount} on`}
-            onClick={() => {
-              onOpenExtensionsTab();
-              onClose();
-            }}
-          />
 
           <div className="my-1.5 border-t border-slate-200/70 dark:border-white/[0.08]" />
 
           <MenuToggleRow
             icon={
-              settings.adBlockEnabled ? (
+              settings.adBlockEnabled && !isCurrentSiteWhitelisted ? (
                 <Shield className="w-[18px] h-[18px] text-emerald-500" />
               ) : (
                 <ShieldOff className="w-[18px] h-[18px]" />
               )
             }
-            label="Ads Block / Shield"
-            meta={`${totalBlocked}`}
+            label="AdBlocker"
+            badge={`${isCurrentSiteWhitelisted ? 0 : pageBlockedCount}`}
+            badgeActive={
+              settings.adBlockEnabled &&
+              !isCurrentSiteWhitelisted &&
+              pageBlockedCount > 0
+            }
             checked={settings.adBlockEnabled}
             onClick={onToggleAdBlock}
           />
+          {canWhitelistCurrentSite && (
+            <MenuToggleRow
+              icon={
+                <ShieldCheck
+                  className={`w-[17px] h-[17px] ${
+                    isCurrentSiteWhitelisted ? 'text-amber-400' : ''
+                  }`}
+                />
+              }
+              label="Whitelist Site"
+              meta={currentHostLabel}
+              checked={isCurrentSiteWhitelisted}
+              onClick={onToggleWhitelistCurrentSite}
+            />
+          )}
           <MenuActionRow
             icon={
               canInstallPwa ? (
@@ -368,6 +385,8 @@ interface MenuToggleRowProps {
   icon: React.ReactNode;
   label: string;
   meta?: string;
+  badge?: string;
+  badgeActive?: boolean;
   checked: boolean;
   accent?: 'emerald' | 'violet';
   onClick: () => void;
@@ -377,6 +396,8 @@ const MenuToggleRow: React.FC<MenuToggleRowProps> = ({
   icon,
   label,
   meta,
+  badge,
+  badgeActive = false,
   checked,
   accent = 'emerald',
   onClick,
@@ -393,6 +414,18 @@ const MenuToggleRow: React.FC<MenuToggleRowProps> = ({
       <span className="text-[13.5px] truncate">{label}</span>
     </span>
     <span className="flex items-center gap-2 shrink-0">
+      {badge !== undefined && (
+        <span
+          title="Ads & trackers blocked on current page"
+          className={`inline-flex items-center justify-center min-w-[24px] h-[19px] px-1.5 rounded-full font-mono text-[11px] font-semibold tabular-nums transition-colors ${
+            badgeActive
+              ? 'bg-emerald-500/18 text-emerald-600 dark:text-emerald-400'
+              : 'bg-slate-200/80 dark:bg-white/10 text-slate-500 dark:text-[#9AA0A6]'
+          }`}
+        >
+          {badge}
+        </span>
+      )}
       {meta && (
         <span className="font-mono text-[11px] text-slate-400 dark:text-[#9AA0A6] tabular-nums">
           {meta}
