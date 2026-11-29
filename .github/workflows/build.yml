@@ -34,13 +34,16 @@ jobs:
 
       - name: Install Capacitor and sync Android platform
         run: |
-          npm install --legacy-peer-deps @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+          npm install --legacy-peer-deps @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 @capacitor/app@6 @capacitor/browser@6
           if [ ! -f "capacitor.config.json" ] && [ ! -f "capacitor.config.ts" ]; then
             npx cap init "Orvix" "com.mandal.orvix" --web-dir dist
           fi
           if [ ! -d "android" ]; then
             npx cap add android
           fi
+          mkdir -p android/app/src/main/java/com/mandal/orvix
+          cp android-native/OrvixWebViewPlugin.java android/app/src/main/java/com/mandal/orvix/OrvixWebViewPlugin.java
+          cp android-native/MainActivity.java android/app/src/main/java/com/mandal/orvix/MainActivity.java
           npx cap sync android
 
       - name: Configure AndroidManifest.xml permissions and cleartext traffic

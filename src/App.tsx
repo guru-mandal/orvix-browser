@@ -48,10 +48,18 @@ import {
 } from './services/storage';
 import {
   clearBrowserCookiesAndCache,
+  closeAllNativeIncognitoTabs,
+  closeNativeWebViewTab,
   exitNativeApp,
+  hasNativeOrvixWebView,
+  nativeWebViewGoBack,
+  nativeWebViewGoForward,
+  nativeWebViewReload,
+  nativeWebViewStop,
   openExternalAppIntent,
   registerAppLifecycleCleanup,
   registerHardwareBackButton,
+  registerNativeWebViewEvents,
   registerShieldEventListener,
   savePageOfflineSnapshot,
   shareUrlNative,
@@ -139,6 +147,7 @@ export default function App() {
   const [pinModal, setPinModal] = useState<PinModalState | null>(null);
   const [visualSearchOpen, setVisualSearchOpen] = useState(false);
   const [addToHomeOpen, setAddToHomeOpen] = useState(false);
+  const [addressBarOverlayOpen, setAddressBarOverlayOpen] = useState(false);
   const [deferredInstallPrompt, setDeferredInstallPrompt] =
     useState<BeforeInstallPromptEvent | null>(null);
 
@@ -308,6 +317,7 @@ export default function App() {
     const regularOnly = currentTabs.filter((t) => !t.isIncognito);
     // Synchronously flush regular-only tabs to storage so reopening never restores Incognito
     persistRegularTabsSync(regularOnly);
+    void closeAllNativeIncognitoTabs();
     void clearBrowserCookiesAndCache({ cookies: true, cache: true });
 
     if (regularOnly.length > 0) {
@@ -629,6 +639,64 @@ export default function App() {
     },
     [settings.downloadThreads, showToast]
   );
+
+  // Sync native Android WebView navigation, title, loading, and download events back to Orvix tabs
+  useEffect(() => {
+    return registerNativeWebViewEvents({
+      onPageStarted: ({ tabId, url }) => {
+        if (!tabId) return;
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.id === tabId
+              ? {
+                  ...t,
+                  url: url || t.url,
+                  isLoading: true,
+                }
+              : t
+          )
+        );
+      },
+      onPageFinished: ({ tabId, url, title }) => {
+        if (!tabId) return;
+        setTabs((prev) =>
+          prev.map((t) => {
+            if (t.id !== tabId) return t;
+            const nextUrl = url || t.url;
+            const nextTitle = title || (nextUrl ? deriveTitleFromUrl(nextUrl) : t.title);
+            const currentTop = t.historyStack[t.historyIndex];
+            const nextStack =
+              nextUrl && nextUrl !== currentTop
+                ? [...t.historyStack.slice(0, t.historyIndex + 1), nextUrl]
+                : t.historyStack;
+            return {
+              ...t,
+              url: nextUrl,
+              title: nextTitle,
+              historyStack: nextStack,
+              historyIndex: nextStack.length - 1,
+              isLoading: false,
+            };
+          })
+        );
+        const matchingTab = tabsRef.current.find((t) => t.id === tabId);
+        if (url && matchingTab && !matchingTab.isIncognito) {
+          recordHistoryVisit(url, title || deriveTitleFromUrl(url), false);
+        }
+      },
+      onTitleChanged: ({ tabId, title }) => {
+        if (!tabId || !title) return;
+        setTabs((prev) =>
+          prev.map((t) => (t.id === tabId ? { ...t, title } : t))
+        );
+      },
+      onDownloadRequested: ({ url }) => {
+        if (url) {
+          startFileDownload(url, false);
+        }
+      },
+    });
+  }, [recordHistoryVisit, startFileDownload]);
 
   const handlePauseDownload = useCallback((id: string) => {
     setDownloads((prev) =>
@@ -982,6 +1050,8 @@ export default function App() {
         return remaining;
       });
 
+      void closeNativeWebViewTab(id);
+
       // Auto-wipe Incognito cookies & cache when Incognito tab(s) close
       if (closingTab.isIncognito) {
         void clearBrowserCookiesAndCache({ cookies: true, cache: true });
@@ -1014,6 +1084,34 @@ export default function App() {
 
   const handleBack = useCallback(() => {
     if (!activeTab) return;
+    if (hasNativeOrvixWebView() && activeTab.url && !isInternalBrowserUrl(activeTab.url)) {
+      void nativeWebViewGoBack(activeTab.id).then((handled) => {
+        if (handled) return;
+        if (activeTab.historyIndex > 0) {
+          const nextIndex = activeTab.historyIndex - 1;
+          const nextUrl = activeTab.historyStack[nextIndex] || '';
+          setTabs((prev) =>
+            prev.map((t) =>
+              t.id === activeTab.id
+                ? {
+                    ...t,
+                    historyIndex: nextIndex,
+                    url: nextUrl,
+                    title: nextUrl ? deriveTitleFromUrl(nextUrl) : 'New tab',
+                    forceIframe: false,
+                    reloadKey: t.reloadKey + 1,
+                  }
+                : t
+            )
+          );
+        } else if (settings.closeTabOnBack && tabs.length > 1) {
+          handleCloseTab(activeTab.id);
+          showToast('Closed tab on back');
+        }
+      });
+      return;
+    }
+
     if (activeTab.historyIndex > 0) {
       const nextIndex = activeTab.historyIndex - 1;
       const nextUrl = activeTab.historyStack[nextIndex] || '';
@@ -1039,6 +1137,31 @@ export default function App() {
 
   const handleForward = useCallback(() => {
     if (!activeTab) return;
+    if (hasNativeOrvixWebView() && activeTab.url && !isInternalBrowserUrl(activeTab.url)) {
+      void nativeWebViewGoForward(activeTab.id).then((handled) => {
+        if (handled) return;
+        if (activeTab.historyIndex < activeTab.historyStack.length - 1) {
+          const nextIndex = activeTab.historyIndex + 1;
+          const nextUrl = activeTab.historyStack[nextIndex] || '';
+          setTabs((prev) =>
+            prev.map((t) =>
+              t.id === activeTab.id
+                ? {
+                    ...t,
+                    historyIndex: nextIndex,
+                    url: nextUrl,
+                    title: nextUrl ? deriveTitleFromUrl(nextUrl) : 'New tab',
+                    forceIframe: false,
+                    reloadKey: t.reloadKey + 1,
+                  }
+                : t
+            )
+          );
+        }
+      });
+      return;
+    }
+
     if (activeTab.historyIndex < activeTab.historyStack.length - 1) {
       const nextIndex = activeTab.historyIndex + 1;
       const nextUrl = activeTab.historyStack[nextIndex] || '';
@@ -1076,6 +1199,32 @@ export default function App() {
       }
       if (activeSheet) {
         setActiveSheet(null);
+        return;
+      }
+      if (
+        hasNativeOrvixWebView() &&
+        activeTab?.url &&
+        !isInternalBrowserUrl(activeTab.url)
+      ) {
+        void nativeWebViewGoBack(activeTab.id).then((handled) => {
+          if (handled) return;
+          if (activeTab.historyIndex > 0) {
+            handleBack();
+            return;
+          }
+          if (settings.closeTabOnBack && tabs.length > 1 && !activeTab.isPinned) {
+            handleCloseTab(activeTab.id);
+            return;
+          }
+          const now = Date.now();
+          if (now - exitConfirmTimestampRef.current < 2000) {
+            wipeAllIncognitoSessions();
+            void exitNativeApp();
+          } else {
+            exitConfirmTimestampRef.current = now;
+            showToast('Press Back again to exit Orvix Browser');
+          }
+        });
         return;
       }
       if (activeTab && activeTab.historyIndex > 0) {
@@ -1296,17 +1445,36 @@ export default function App() {
         return remaining;
       });
       if (incognitoOnly) {
+        void closeAllNativeIncognitoTabs();
         void clearBrowserCookiesAndCache({ cookies: true, cache: true });
         showToast('Closed incognito tabs & wiped session');
       } else {
+        tabs
+          .filter((t) => !t.isIncognito)
+          .forEach((t) => void closeNativeWebViewTab(t.id));
         showToast('Closed all regular tabs');
       }
     },
-    [activeTabId, showToast]
+    [activeTabId, tabs, showToast]
   );
 
   const handleRefreshOrStop = useCallback(() => {
     if (!activeTab || !activeTab.url) return;
+    if (hasNativeOrvixWebView() && !isInternalBrowserUrl(activeTab.url)) {
+      if (activeTab.isLoading) {
+        void nativeWebViewStop(activeTab.id);
+        setTabs((prev) =>
+          prev.map((t) => (t.id === activeTab.id ? { ...t, isLoading: false } : t))
+        );
+      } else {
+        setTabs((prev) =>
+          prev.map((t) => (t.id === activeTab.id ? { ...t, isLoading: true } : t))
+        );
+        void nativeWebViewReload(activeTab.id);
+      }
+      return;
+    }
+
     setTabs((prev) =>
       prev.map((t) => {
         if (t.id !== activeTab.id) return t;
@@ -1631,6 +1799,7 @@ export default function App() {
           onHome={handleHome}
           onRefreshOrStop={handleRefreshOrStop}
           onOpenMenu={() => setActiveSheet('menu')}
+          onOverlayChange={setAddressBarOverlayOpen}
         />
       )}
 
@@ -1707,12 +1876,21 @@ export default function App() {
         />
       ) : activeTab ? (
         <WebViewport
+          tabId={activeTab.id}
           url={activeTab.url}
           reloadKey={activeTab.reloadKey}
           isIncognito={activeTab.isIncognito}
+          overlayHidden={Boolean(
+            activeSheet ||
+              visualSearchOpen ||
+              addToHomeOpen ||
+              pinModal ||
+              addressBarOverlayOpen
+          )}
           desktopSite={settings.desktopSite}
           userAgent={settings.userAgent}
           customUserAgent={settings.customUserAgent}
+          customReferer={settings.customReferer}
           adBlockEnabled={settings.adBlockEnabled}
           blockPopupsAndRedirects={settings.blockPopupsAndRedirects}
           antiFingerprint={settings.antiFingerprint}

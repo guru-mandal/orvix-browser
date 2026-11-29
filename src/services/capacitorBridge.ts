@@ -68,6 +68,32 @@ interface CapacitorWindow extends Window {
         }) => Promise<void>;
       };
       OrvixWebView?: {
+        openOrNavigate?: (options: {
+          tabId: string;
+          url: string;
+          isIncognito: boolean;
+          x: number;
+          y: number;
+          width: number;
+          height: number;
+          visible: boolean;
+          forceReload?: boolean;
+          userAgent?: string;
+          referer?: string;
+        }) => Promise<void>;
+        setBounds?: (options: {
+          x: number;
+          y: number;
+          width: number;
+          height: number;
+        }) => Promise<void>;
+        setVisible?: (options: { visible: boolean }) => Promise<void>;
+        goBack?: (options: { tabId: string }) => Promise<{ handled?: boolean }>;
+        goForward?: (options: { tabId: string }) => Promise<{ handled?: boolean }>;
+        reload?: (options: { tabId: string }) => Promise<void>;
+        stopLoading?: (options: { tabId: string }) => Promise<void>;
+        closeTab?: (options: { tabId: string }) => Promise<void>;
+        closeAllIncognitoTabs?: () => Promise<void>;
         setUserAgent: (options: {
           profile: UserAgentProfile;
           userAgent: string;
@@ -87,8 +113,21 @@ interface CapacitorWindow extends Window {
           shieldScript?: string;
         }) => Promise<void>;
         addListener?: (
-          eventName: 'shieldBlocked',
-          callback: (event: { kind?: 'ad' | 'redirect'; url?: string }) => void
+          eventName:
+            | 'shieldBlocked'
+            | 'pageStarted'
+            | 'pageFinished'
+            | 'titleChanged'
+            | 'downloadRequested',
+          callback: (event: {
+            kind?: 'ad' | 'redirect';
+            tabId?: string;
+            url?: string;
+            title?: string;
+            canGoBack?: boolean;
+            canGoForward?: boolean;
+            mimetype?: string;
+          }) => void
         ) => Promise<CapacitorListenerHandle> | CapacitorListenerHandle;
         setForceDarkMode: (options: {
           enabled: boolean;
@@ -139,11 +178,269 @@ export function isCapacitorNative(): boolean {
   return Boolean(win.Capacitor?.isNativePlatform?.());
 }
 
+export function hasNativeOrvixWebView(): boolean {
+  const win = window as CapacitorWindow;
+  return Boolean(
+    isCapacitorNative() && win.Capacitor?.Plugins?.OrvixWebView?.openOrNavigate
+  );
+}
+
 export function getRuntimePlatform(): 'android' | 'ios' | 'web' {
   const win = window as CapacitorWindow;
   const platform = win.Capacitor?.getPlatform?.();
   if (platform === 'android' || platform === 'ios') return platform;
   return 'web';
+}
+
+export interface NativeWebViewBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export async function openNativeWebView(options: {
+  tabId: string;
+  url: string;
+  isIncognito: boolean;
+  bounds: NativeWebViewBounds;
+  visible: boolean;
+  forceReload?: boolean;
+  userAgent?: string;
+  referer?: string;
+}): Promise<boolean> {
+  const win = window as CapacitorWindow;
+  const plugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (!plugin?.openOrNavigate) return false;
+  try {
+    await plugin.openOrNavigate({
+      tabId: options.tabId,
+      url: options.url,
+      isIncognito: options.isIncognito,
+      x: options.bounds.x,
+      y: options.bounds.y,
+      width: options.bounds.width,
+      height: options.bounds.height,
+      visible: options.visible,
+      forceReload: options.forceReload,
+      userAgent: options.userAgent,
+      referer: options.referer,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function updateNativeWebViewBounds(
+  bounds: NativeWebViewBounds
+): Promise<void> {
+  const win = window as CapacitorWindow;
+  const plugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (plugin?.setBounds) {
+    try {
+      await plugin.setBounds(bounds);
+    } catch {
+      // Ignore layout sync errors
+    }
+  }
+}
+
+export async function setNativeWebViewVisible(visible: boolean): Promise<void> {
+  const win = window as CapacitorWindow;
+  const plugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (plugin?.setVisible) {
+    try {
+      await plugin.setVisible({ visible });
+    } catch {
+      // Ignore visibility sync errors
+    }
+  }
+}
+
+export async function nativeWebViewGoBack(tabId: string): Promise<boolean> {
+  const win = window as CapacitorWindow;
+  const plugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (!plugin?.goBack) return false;
+  try {
+    const res = await plugin.goBack({ tabId });
+    return Boolean(res?.handled);
+  } catch {
+    return false;
+  }
+}
+
+export async function nativeWebViewGoForward(tabId: string): Promise<boolean> {
+  const win = window as CapacitorWindow;
+  const plugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (!plugin?.goForward) return false;
+  try {
+    const res = await plugin.goForward({ tabId });
+    return Boolean(res?.handled);
+  } catch {
+    return false;
+  }
+}
+
+export async function nativeWebViewReload(tabId: string): Promise<boolean> {
+  const win = window as CapacitorWindow;
+  const plugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (!plugin?.reload) return false;
+  try {
+    await plugin.reload({ tabId });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function nativeWebViewStop(tabId: string): Promise<boolean> {
+  const win = window as CapacitorWindow;
+  const plugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (!plugin?.stopLoading) return false;
+  try {
+    await plugin.stopLoading({ tabId });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function closeNativeWebViewTab(tabId: string): Promise<void> {
+  const win = window as CapacitorWindow;
+  const plugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (plugin?.closeTab) {
+    try {
+      await plugin.closeTab({ tabId });
+    } catch {
+      // Ignore cleanup errors
+    }
+  }
+}
+
+export async function closeAllNativeIncognitoTabs(): Promise<void> {
+  const win = window as CapacitorWindow;
+  const plugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (plugin?.closeAllIncognitoTabs) {
+    try {
+      await plugin.closeAllIncognitoTabs();
+    } catch {
+      // Ignore cleanup errors
+    }
+  }
+}
+
+export interface NativeWebViewEventHandlers {
+  onPageStarted?: (evt: {
+    tabId: string;
+    url: string;
+    canGoBack: boolean;
+    canGoForward: boolean;
+  }) => void;
+  onPageFinished?: (evt: {
+    tabId: string;
+    url: string;
+    title: string;
+    canGoBack: boolean;
+    canGoForward: boolean;
+  }) => void;
+  onTitleChanged?: (evt: { tabId: string; title: string; url: string }) => void;
+  onDownloadRequested?: (evt: { tabId: string; url: string }) => void;
+}
+
+export function registerNativeWebViewEvents(
+  handlers: NativeWebViewEventHandlers
+): () => void {
+  const win = window as CapacitorWindow;
+  const plugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (!plugin?.addListener) {
+    return () => {};
+  }
+
+  let removed = false;
+  const handles: CapacitorListenerHandle[] = [];
+
+  const attach = (
+    maybePromise: Promise<CapacitorListenerHandle> | CapacitorListenerHandle
+  ) => {
+    if (
+      maybePromise &&
+      typeof (maybePromise as Promise<CapacitorListenerHandle>).then ===
+        'function'
+    ) {
+      void (maybePromise as Promise<CapacitorListenerHandle>).then((handle) => {
+        if (removed) {
+          void handle.remove();
+        } else {
+          handles.push(handle);
+        }
+      });
+    } else if (maybePromise) {
+      handles.push(maybePromise as CapacitorListenerHandle);
+    }
+  };
+
+  try {
+    if (handlers.onPageStarted) {
+      attach(
+        plugin.addListener('pageStarted', (evt) => {
+          if (removed) return;
+          handlers.onPageStarted?.({
+            tabId: evt.tabId || '',
+            url: evt.url || '',
+            canGoBack: Boolean(evt.canGoBack),
+            canGoForward: Boolean(evt.canGoForward),
+          });
+        })
+      );
+    }
+    if (handlers.onPageFinished) {
+      attach(
+        plugin.addListener('pageFinished', (evt) => {
+          if (removed) return;
+          handlers.onPageFinished?.({
+            tabId: evt.tabId || '',
+            url: evt.url || '',
+            title: evt.title || '',
+            canGoBack: Boolean(evt.canGoBack),
+            canGoForward: Boolean(evt.canGoForward),
+          });
+        })
+      );
+    }
+    if (handlers.onTitleChanged) {
+      attach(
+        plugin.addListener('titleChanged', (evt) => {
+          if (removed) return;
+          handlers.onTitleChanged?.({
+            tabId: evt.tabId || '',
+            title: evt.title || '',
+            url: evt.url || '',
+          });
+        })
+      );
+    }
+    if (handlers.onDownloadRequested) {
+      attach(
+        plugin.addListener('downloadRequested', (evt) => {
+          if (removed || !evt.url) return;
+          handlers.onDownloadRequested?.({
+            tabId: evt.tabId || '',
+            url: evt.url,
+          });
+        })
+      );
+    }
+  } catch {
+    // Safe fallback
+  }
+
+  return () => {
+    removed = true;
+    for (const handle of handles) {
+      void handle.remove();
+    }
+  };
 }
 
 /**

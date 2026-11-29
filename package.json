@@ -11,6 +11,11 @@
     "lint": "tsc --noEmit"
   },
   "dependencies": {
+    "@capacitor/android": "6",
+    "@capacitor/app": "6",
+    "@capacitor/browser": "6",
+    "@capacitor/cli": "6",
+    "@capacitor/core": "6",
     "@google/genai": "^2.4.0",
     "@tailwindcss/vite": "^4.3.3",
     "@types/qrcode": "^1.5.6",

@@ -20,8 +20,12 @@ import {
 } from '../constants/browser';
 import {
   getRuntimePlatform,
+  hasNativeOrvixWebView,
   isCapacitorNative,
   openInNativeBrowser,
+  openNativeWebView,
+  setNativeWebViewVisible,
+  updateNativeWebViewBounds,
 } from '../services/capacitorBridge';
 import {
   COSMETIC_ADBLOCK_CSS,
@@ -30,12 +34,15 @@ import {
 import { UserAgentProfile } from '../types/browser';
 
 interface WebViewportProps {
+  tabId: string;
   url: string;
   reloadKey: number;
   isIncognito: boolean;
+  overlayHidden: boolean;
   desktopSite: boolean;
   userAgent: UserAgentProfile;
   customUserAgent: string;
+  customReferer?: string;
   adBlockEnabled: boolean;
   blockPopupsAndRedirects: boolean;
   antiFingerprint: boolean;
@@ -101,12 +108,15 @@ function computeElasticPull(rawDistance: number): number {
 }
 
 export const WebViewport: React.FC<WebViewportProps> = ({
+  tabId,
   url,
   reloadKey,
   isIncognito,
+  overlayHidden,
   desktopSite,
   userAgent,
   customUserAgent,
+  customReferer = '',
   adBlockEnabled,
   blockPopupsAndRedirects,
   antiFingerprint,
@@ -130,6 +140,7 @@ export const WebViewport: React.FC<WebViewportProps> = ({
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const gestureRef = useRef<GestureSession | null>(null);
   const pullSessionRef = useRef<PullRefreshSession | null>(null);
+  const lastReloadKeyRef = useRef<number>(reloadKey);
   const [containerWidth, setContainerWidth] = useState<number>(390);
   const [containerHeight, setContainerHeight] = useState<number>(640);
   const [activeSwipe, setActiveSwipe] = useState<ActiveSwipeState | null>(null);
@@ -137,6 +148,7 @@ export const WebViewport: React.FC<WebViewportProps> = ({
   const [pullReady, setPullReady] = useState<boolean>(false);
 
   const isNative = isCapacitorNative();
+  const useEmbeddedNativeWebView = hasNativeOrvixWebView();
   const runtimePlatform = getRuntimePlatform();
   const blockedInWebPreview = !isNative && !forceIframe && isLikelyIframeBlocked(url);
 
@@ -147,18 +159,82 @@ export const WebViewport: React.FC<WebViewportProps> = ({
   const activeUaInfo = USER_AGENT_PROFILES[userAgent];
   const activeUaString = getActiveUserAgentString(userAgent, customUserAgent);
 
+  const measureViewportBounds = useCallback(() => {
+    const el = containerRef.current;
+    if (!el) {
+      return { x: 0, y: 92, width: window.innerWidth, height: Math.max(200, window.innerHeight - 92) };
+    }
+    const rect = el.getBoundingClientRect();
+    return {
+      x: Math.max(0, Math.round(rect.left)),
+      y: Math.max(0, Math.round(rect.top)),
+      width: Math.max(1, Math.round(rect.width)),
+      height: Math.max(1, Math.round(rect.height)),
+    };
+  }, []);
+
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
     const updateSize = () => {
       setContainerWidth(el.clientWidth || 390);
       setContainerHeight(el.clientHeight || 640);
+      if (useEmbeddedNativeWebView) {
+        void updateNativeWebViewBounds(measureViewportBounds());
+      }
     };
     updateSize();
     const observer = new ResizeObserver(updateSize);
     observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
+    window.addEventListener('resize', updateSize);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', updateSize);
+    };
+  }, [useEmbeddedNativeWebView, measureViewportBounds]);
+
+  // Mount & navigate native Android WebView directly below the Orvix top bar (no iframe!)
+  useEffect(() => {
+    if (!isNative) return;
+    const forceReload = reloadKey !== lastReloadKeyRef.current;
+    lastReloadKeyRef.current = reloadKey;
+
+    if (useEmbeddedNativeWebView) {
+      const bounds = measureViewportBounds();
+      void openNativeWebView({
+        tabId,
+        url,
+        isIncognito,
+        bounds,
+        visible: !overlayHidden,
+        forceReload,
+        userAgent: activeUaString,
+        referer: customReferer,
+      });
+    } else {
+      // Fallback when running in Capacitor without the custom Java plugin: use @capacitor/browser
+      void openInNativeBrowser(url, isIncognito ? '#221A3B' : '#1e2124');
+      onLoadEnd();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isNative, useEmbeddedNativeWebView, tabId, url, reloadKey, isIncognito, activeUaString, customReferer]);
+
+  // Hide native Android WebView whenever any Orvix overlay/menu/focus panel opens
+  useEffect(() => {
+    if (!useEmbeddedNativeWebView) return;
+    void setNativeWebViewVisible(!overlayHidden);
+    if (!overlayHidden) {
+      void updateNativeWebViewBounds(measureViewportBounds());
+    }
+  }, [useEmbeddedNativeWebView, overlayHidden, measureViewportBounds]);
+
+  // Hide native Android WebView whenever WebViewport unmounts (switching to Home, Downloads, or Extensions)
+  useEffect(() => {
+    if (!useEmbeddedNativeWebView) return;
+    return () => {
+      void setNativeWebViewVisible(false);
+    };
+  }, [useEmbeddedNativeWebView]);
 
   useEffect(() => {
     gestureRef.current = null;
@@ -166,6 +242,17 @@ export const WebViewport: React.FC<WebViewportProps> = ({
     setActiveSwipe(null);
     setPullOffsetPx(0);
     setPullReady(false);
+
+    if (isNative) {
+      if (useEmbeddedNativeWebView) {
+        onLoadStart();
+        const fallbackTimer = window.setTimeout(() => {
+          onLoadEnd();
+        }, 6000);
+        return () => window.clearTimeout(fallbackTimer);
+      }
+      return;
+    }
 
     if (!blockedInWebPreview) {
       onLoadStart();
@@ -177,7 +264,7 @@ export const WebViewport: React.FC<WebViewportProps> = ({
       onLoadEnd();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [url, reloadKey, blockedInWebPreview]);
+  }, [url, reloadKey, blockedInWebPreview, isNative, useEmbeddedNativeWebView]);
 
   const cancelGesture = useCallback(() => {
     gestureRef.current = null;
@@ -647,6 +734,47 @@ export const WebViewport: React.FC<WebViewportProps> = ({
       </>
     );
   };
+
+  // Native Capacitor Android container: native Android WebView renders directly in this rect (never iframe)
+  if (isNative) {
+    return (
+      <div
+        ref={containerRef}
+        className={`relative flex-1 flex flex-col items-center justify-center overflow-hidden ${
+          isIncognito
+            ? 'bg-[#140E24] text-violet-100'
+            : 'bg-[#121516] text-[#E8EAED]'
+        }`}
+      >
+        {!useEmbeddedNativeWebView ? (
+          <div className="w-full max-w-sm mx-4 rounded-3xl border border-white/10 bg-[#1e2124] p-6 text-center space-y-4">
+            <div className="w-12 h-12 mx-auto rounded-2xl bg-emerald-500/15 text-emerald-400 flex items-center justify-center">
+              <Globe className="w-6 h-6" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-base font-semibold truncate">{domain}</h2>
+              <p className="mt-1 text-xs font-mono text-[#9AA0A6] truncate">
+                {url}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleNativeOpen()}
+              className="w-full inline-flex items-center justify-center gap-2 h-11 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold transition-colors"
+            >
+              <ExternalLink className="w-4 h-4" />
+              <span>Open in In-App Browser</span>
+            </button>
+          </div>
+        ) : (
+          <div className="flex flex-col items-center gap-2.5 text-center px-6 opacity-60 select-none">
+            <Globe className="w-7 h-7 text-emerald-400 animate-pulse" />
+            <p className="text-xs font-mono truncate max-w-[260px]">{domain}</p>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   if (blockedInWebPreview) {
     return (

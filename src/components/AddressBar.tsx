@@ -62,6 +62,7 @@ interface AddressBarProps {
   onHome: () => void;
   onRefreshOrStop: () => void;
   onOpenMenu: () => void;
+  onOverlayChange?: (open: boolean) => void;
 }
 
 interface SearchSuggestion {
@@ -198,6 +199,7 @@ export const AddressBar: React.FC<AddressBarProps> = ({
   onHome,
   onRefreshOrStop,
   onOpenMenu,
+  onOverlayChange,
 }) => {
   const [isFocused, setIsFocused] = useState(false);
   const [inputValue, setInputValue] = useState(url);
@@ -213,6 +215,10 @@ export const AddressBar: React.FC<AddressBarProps> = ({
   const isInternalPage = isInternalBrowserUrl(url);
   const isActiveWebpage = Boolean(url) && !isInternalPage && !isFocused;
   const isSecurePage = url.startsWith('https://');
+
+  useEffect(() => {
+    onOverlayChange?.(isFocused || engineMenuOpen);
+  }, [isFocused, engineMenuOpen, onOverlayChange]);
 
   useEffect(() => {
     if (!isFocused) {
