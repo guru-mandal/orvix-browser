@@ -87,7 +87,8 @@ The debug APK will be generated at `android/app/build/outputs/apk/debug/app-debu
 
 ---
 
-## License & Credits
+## License
 
-Made with ❤️ by Guru  
+This project is licensed under the MIT License — see the [LICENSE](LICENSE) file for details.
+
 © 2026 Orvix Browser. All Rights Reserved.
