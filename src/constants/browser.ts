@@ -152,7 +152,40 @@ export const DEFAULT_SHORTCUTS: SpeedDialShortcut[] = [
   },
 ];
 
-export const DEFAULT_VIDEO_RESOLVER_ENDPOINT = 'https://api.cobalt.tools/api/json';
+export const FALLBACK_VIDEO_RESOLVER_ENDPOINTS: string[] = [
+  'https://cobalt-api.kwiatekmiki.com/',
+  'https://cobalt.canine.tools/',
+  'https://capi.3kh0.net/',
+];
+
+export const DEFAULT_VIDEO_RESOLVER_ENDPOINT = '';
+
+export function normalizeCobaltEndpoint(raw: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  const withScheme = /^https?:\/\//i.test(trimmed)
+    ? trimmed
+    : `https://${trimmed}`;
+  const withoutLegacyPath = withScheme.replace(/\/api\/json\/?$/i, '');
+  try {
+    const parsed = new URL(withoutLegacyPath);
+    const cleanedPath = parsed.pathname.replace(/\/api\/json\/?$/i, '');
+    parsed.pathname = cleanedPath.endsWith('/') ? cleanedPath : `${cleanedPath}/`;
+    parsed.search = '';
+    parsed.hash = '';
+    return parsed.toString();
+  } catch {
+    return withoutLegacyPath.endsWith('/')
+      ? withoutLegacyPath
+      : `${withoutLegacyPath}/`;
+  }
+}
+
+export function isLegacyCobaltDefault(raw: string): boolean {
+  return /^https?:\/\/api\.cobalt\.tools(\/api\/json)?\/?$/i.test(
+    (raw || '').trim()
+  );
+}
 
 export const DEFAULT_SETTINGS: BrowserSettings = {
   theme: 'dark',

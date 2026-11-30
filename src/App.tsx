@@ -32,6 +32,7 @@ import {
   isDownloadsInternalUrl,
   isExternalAppScheme,
   isInternalBrowserUrl,
+  isLegacyCobaltDefault,
   isSupportedVideoPlatformUrl,
   isVideoDownloaderInternalUrl,
   resolveInputToUrl,
@@ -230,10 +231,12 @@ export default function App() {
       setBookmarks(data.bookmarks);
       setHistory(data.history);
       setDownloads(data.downloads);
+      const storedEndpoint = data.settings.videoResolverEndpoint || '';
       setSettings({
         ...data.settings,
-        videoResolverEndpoint:
-          data.settings.videoResolverEndpoint || DEFAULT_VIDEO_RESOLVER_ENDPOINT,
+        videoResolverEndpoint: isLegacyCobaltDefault(storedEndpoint)
+          ? DEFAULT_VIDEO_RESOLVER_ENDPOINT
+          : storedEndpoint,
       });
       setShieldStats(data.shieldStats);
 

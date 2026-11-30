@@ -17,7 +17,10 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_VIDEO_RESOLVER_ENDPOINT,
+  FALLBACK_VIDEO_RESOLVER_ENDPOINTS,
   INTERNAL_VIDEO_DOWNLOADER_URL,
+  isLegacyCobaltDefault,
+  normalizeCobaltEndpoint,
 } from '../constants/browser';
 import { resolveVideoApiNative } from '../services/capacitorBridge';
 
@@ -154,11 +157,16 @@ export const VideoDownloaderPage: React.FC<VideoDownloaderPageProps> = ({
   onClose,
   backHandlerRef,
 }) => {
+  const effectiveCustomEndpoint = useMemo(() => {
+    if (!resolverEndpoint || isLegacyCobaltDefault(resolverEndpoint)) {
+      return '';
+    }
+    return normalizeCobaltEndpoint(resolverEndpoint);
+  }, [resolverEndpoint]);
+
   const [urlInput, setUrlInput] = useState(initialUrl);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [endpointDraft, setEndpointDraft] = useState(
-    resolverEndpoint || DEFAULT_VIDEO_RESOLVER_ENDPOINT
-  );
+  const [endpointDraft, setEndpointDraft] = useState(effectiveCustomEndpoint);
   const [apiKeyDraft, setApiKeyDraft] = useState(resolverApiKey);
   const [loadingOptionId, setLoadingOptionId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -174,8 +182,8 @@ export const VideoDownloaderPage: React.FC<VideoDownloaderPageProps> = ({
   }, [initialUrl]);
 
   useEffect(() => {
-    setEndpointDraft(resolverEndpoint || DEFAULT_VIDEO_RESOLVER_ENDPOINT);
-  }, [resolverEndpoint]);
+    setEndpointDraft(effectiveCustomEndpoint);
+  }, [effectiveCustomEndpoint]);
 
   useEffect(() => {
     setApiKeyDraft(resolverApiKey);
@@ -220,11 +228,15 @@ export const VideoDownloaderPage: React.FC<VideoDownloaderPageProps> = ({
   };
 
   const handleSaveResolverSettings = () => {
-    const cleaned = endpointDraft.trim() || DEFAULT_VIDEO_RESOLVER_ENDPOINT;
+    const cleaned = normalizeCobaltEndpoint(endpointDraft);
     onUpdateResolverConfig(cleaned, apiKeyDraft.trim());
     setEndpointDraft(cleaned);
     setSettingsOpen(false);
-    setStatusMsg('Resolver API endpoint saved.');
+    setStatusMsg(
+      cleaned
+        ? 'Custom Cobalt v10+ endpoint saved (with auto-fallback).'
+        : 'Using built-in multi-server auto-fallback.'
+    );
     window.setTimeout(() => setStatusMsg(null), 2600);
   };
 
@@ -232,7 +244,7 @@ export const VideoDownloaderPage: React.FC<VideoDownloaderPageProps> = ({
     setEndpointDraft(DEFAULT_VIDEO_RESOLVER_ENDPOINT);
     setApiKeyDraft('');
     onUpdateResolverConfig(DEFAULT_VIDEO_RESOLVER_ENDPOINT, '');
-    setStatusMsg('Reset to default Cobalt-compatible endpoint.');
+    setStatusMsg('Reset to built-in Cobalt v10+ auto-fallback servers.');
     window.setTimeout(() => setStatusMsg(null), 2600);
   };
 
@@ -271,126 +283,141 @@ export const VideoDownloaderPage: React.FC<VideoDownloaderPageProps> = ({
       return;
     }
 
-    const endpoint = (resolverEndpoint || DEFAULT_VIDEO_RESOLVER_ENDPOINT).trim();
-    if (!endpoint) {
-      setErrorMsg('Configure a Resolver API endpoint in Settings first.');
-      setSettingsOpen(true);
-      return;
-    }
-
     setLoadingOptionId(option.id);
     setErrorMsg(null);
     setStatusMsg(null);
     setPickerResults([]);
 
+    // Build sequential Cobalt v10+ candidate list:
+    // 1. User's custom endpoint (if configured, with trailing /api/json stripped)
+    // 2. Built-in public Cobalt v10+ fallback endpoints
+    const candidateEndpoints: { url: string; isCustom: boolean }[] = [];
+    const seen = new Set<string>();
+
+    if (effectiveCustomEndpoint) {
+      const normalizedCustom = normalizeCobaltEndpoint(effectiveCustomEndpoint);
+      if (normalizedCustom && !seen.has(normalizedCustom)) {
+        seen.add(normalizedCustom);
+        candidateEndpoints.push({ url: normalizedCustom, isCustom: true });
+      }
+    }
+
+    for (const fallbackUrl of FALLBACK_VIDEO_RESOLVER_ENDPOINTS) {
+      const normalizedFallback = normalizeCobaltEndpoint(fallbackUrl);
+      if (normalizedFallback && !seen.has(normalizedFallback)) {
+        seen.add(normalizedFallback);
+        candidateEndpoints.push({ url: normalizedFallback, isCustom: false });
+      }
+    }
+
+    const requestPayload: Record<string, unknown> = {
+      url: normalizedUrl,
+      videoQuality: option.quality || '720',
+      downloadMode: option.mode === 'audio' ? 'audio' : 'auto',
+      filenameStyle: 'basic',
+    };
+
+    const ext = option.mode === 'audio' ? 'mp3' : 'mp4';
+    const mime = option.mode === 'audio' ? 'audio/mpeg' : 'video/mp4';
+    let lastError = 'All resolver servers failed to return a stream.';
+
     try {
-      const isV7Endpoint = /\/api\/json\/?$/i.test(endpoint);
-      const requestPayload: Record<string, unknown> = isV7Endpoint
-        ? {
-            url: normalizedUrl,
-            vQuality: option.quality || '720',
-            vCodec: 'h264',
-            aFormat: 'mp3',
-            isAudioOnly: option.mode === 'audio',
-            filenamePattern: 'basic',
-          }
-        : {
-            url: normalizedUrl,
-            videoQuality: option.quality || '720',
-            youtubeVideoCodec: 'h264',
-            audioFormat: 'mp3',
-            downloadMode: option.mode === 'audio' ? 'audio' : 'auto',
-            filenameStyle: 'basic',
-          };
-
-      const res = await resolveVideoApiNative(endpoint, requestPayload, resolverApiKey);
-      let parsed: Record<string, unknown> = {};
-      try {
-        parsed = res.body ? (JSON.parse(res.body) as Record<string, unknown>) : {};
-      } catch {
-        throw new Error(
-          res.ok
-            ? 'Resolver returned an unexpected non-JSON response.'
-            : `Resolver responded with HTTP ${res.status}. Update the Resolver API endpoint in settings if this instance requires authentication.`
-        );
-      }
-
-      const status = typeof parsed.status === 'string' ? parsed.status.toLowerCase() : '';
-      if (status === 'error' || !res.ok) {
-        const errObj = parsed.error as { code?: string } | undefined;
-        const textMsg =
-          typeof parsed.text === 'string'
-            ? parsed.text
-            : errObj?.code
-              ? `Resolver error: ${errObj.code}`
-              : `Resolver request failed (HTTP ${res.status || 'network'}).`;
-        throw new Error(textMsg);
-      }
-
-      const ext = option.mode === 'audio' ? 'mp3' : 'mp4';
-      const mime = option.mode === 'audio' ? 'audio/mpeg' : 'video/mp4';
-
-      if (
-        (status === 'stream' || status === 'redirect' || status === 'tunnel') &&
-        typeof parsed.url === 'string' &&
-        parsed.url.trim()
-      ) {
-        const suggested =
-          typeof parsed.filename === 'string' && parsed.filename.trim()
-            ? sanitizeBaseFilename(parsed.filename.trim(), ext)
-            : sanitizeBaseFilename(
-                `${platformInfo.name || 'orvix'}_${option.badge}_${Date.now()}`,
-                ext
-              );
-        onStartDownload(parsed.url.trim(), suggested, mime, normalizedUrl);
-        setStatusMsg(`Started downloading ${suggested} via Orvix Downloads.`);
-        return;
-      }
-
-      if (status === 'picker' && Array.isArray(parsed.picker)) {
-        const items: ResolvedMediaResult[] = [];
-        parsed.picker.forEach((rawItem, idx) => {
-          const item = rawItem as { url?: string; type?: string };
-          if (item && typeof item.url === 'string' && item.url.trim()) {
-            const isPhoto = item.type === 'photo';
-            const itemExt = isPhoto ? 'jpg' : ext;
-            items.push({
-              url: item.url.trim(),
-              filename: sanitizeBaseFilename(
-                `${platformInfo.name || 'orvix'}_clip_${idx + 1}_${Date.now()}`,
-                itemExt
-              ),
-              mimeType: isPhoto ? 'image/jpeg' : mime,
-              label: isPhoto ? `Image #${idx + 1}` : `Video Clip #${idx + 1} (${option.badge})`,
-            });
-          }
-        });
-        if (items.length === 1) {
-          onStartDownload(
-            items[0].url,
-            items[0].filename,
-            items[0].mimeType,
-            normalizedUrl
+      for (const candidate of candidateEndpoints) {
+        try {
+          const res = await resolveVideoApiNative(
+            candidate.url,
+            requestPayload,
+            candidate.isCustom ? resolverApiKey : ''
           );
-          setStatusMsg(`Started downloading ${items[0].filename} via Orvix Downloads.`);
-          return;
-        }
-        if (items.length > 1) {
-          setPickerResults(items);
-          setStatusMsg(`Found ${items.length} media items — choose one below.`);
-          return;
+
+          let parsed: Record<string, unknown> = {};
+          try {
+            parsed = res.body ? (JSON.parse(res.body) as Record<string, unknown>) : {};
+          } catch {
+            lastError = `HTTP ${res.status || 'error'} from ${candidate.url}`;
+            continue;
+          }
+
+          const status =
+            typeof parsed.status === 'string' ? parsed.status.toLowerCase() : '';
+          if (status === 'error' || !res.ok) {
+            const errObj = parsed.error as { code?: string } | undefined;
+            lastError =
+              typeof parsed.text === 'string'
+                ? parsed.text
+                : errObj?.code
+                  ? `Resolver error: ${errObj.code}`
+                  : `HTTP ${res.status || 'network'} from ${candidate.url}`;
+            continue;
+          }
+
+          if (
+            (status === 'tunnel' || status === 'redirect' || status === 'stream') &&
+            typeof parsed.url === 'string' &&
+            parsed.url.trim()
+          ) {
+            const suggested =
+              typeof parsed.filename === 'string' && parsed.filename.trim()
+                ? sanitizeBaseFilename(parsed.filename.trim(), ext)
+                : sanitizeBaseFilename(
+                    `${platformInfo.name || 'orvix'}_${option.badge}_${Date.now()}`,
+                    ext
+                  );
+            onStartDownload(parsed.url.trim(), suggested, mime, normalizedUrl);
+            setStatusMsg(`Started downloading ${suggested} via Orvix Downloads.`);
+            return;
+          }
+
+          if (status === 'picker' && Array.isArray(parsed.picker)) {
+            const items: ResolvedMediaResult[] = [];
+            parsed.picker.forEach((rawItem, idx) => {
+              const item = rawItem as { url?: string; type?: string };
+              if (item && typeof item.url === 'string' && item.url.trim()) {
+                const isPhoto = item.type === 'photo';
+                const itemExt = isPhoto ? 'jpg' : ext;
+                items.push({
+                  url: item.url.trim(),
+                  filename: sanitizeBaseFilename(
+                    `${platformInfo.name || 'orvix'}_clip_${idx + 1}_${Date.now()}`,
+                    itemExt
+                  ),
+                  mimeType: isPhoto ? 'image/jpeg' : mime,
+                  label: isPhoto
+                    ? `Image #${idx + 1}`
+                    : `Video Clip #${idx + 1} (${option.badge})`,
+                });
+              }
+            });
+
+            if (items.length === 1) {
+              onStartDownload(
+                items[0].url,
+                items[0].filename,
+                items[0].mimeType,
+                normalizedUrl
+              );
+              setStatusMsg(`Started downloading ${items[0].filename} via Orvix Downloads.`);
+              return;
+            }
+            if (items.length > 1) {
+              setPickerResults(items);
+              setStatusMsg(`Found ${items.length} media items — choose one below.`);
+              return;
+            }
+          }
+
+          lastError = `No playable stream returned by ${candidate.url}`;
+        } catch (err) {
+          lastError =
+            err instanceof Error
+              ? err.message
+              : `Connection failed for ${candidate.url}`;
         }
       }
 
-      throw new Error(
-        'No playable stream returned by resolver. Try another quality or configure a custom Resolver API endpoint.'
+      setErrorMsg(
+        `Could not resolve video across ${candidateEndpoints.length} servers (${lastError}). Try another quality or add your own custom Cobalt v10+ endpoint in settings.`
       );
-    } catch (err) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : 'Could not reach Resolver API endpoint. Check your connection or update the endpoint in settings.';
-      setErrorMsg(msg);
     } finally {
       setLoadingOptionId(null);
     }
@@ -479,13 +506,13 @@ export const VideoDownloaderPage: React.FC<VideoDownloaderPageProps> = ({
 
               <div className="space-y-2">
                 <label className="block text-[11.5px] font-medium text-[#B0B7C0]">
-                  Endpoint URL
+                  Custom Cobalt v10+ Endpoint URL (Optional)
                 </label>
                 <input
                   type="url"
                   value={endpointDraft}
                   onChange={(e) => setEndpointDraft(e.target.value)}
-                  placeholder={DEFAULT_VIDEO_RESOLVER_ENDPOINT}
+                  placeholder="Leave blank for Auto Multi-Server Fallback"
                   className="w-full h-10 px-3 rounded-xl bg-[#121212] border border-white/10 focus:border-emerald-500/60 outline-none text-[13px] font-mono text-white placeholder:text-[#6B7280]"
                 />
               </div>
@@ -640,7 +667,7 @@ export const VideoDownloaderPage: React.FC<VideoDownloaderPageProps> = ({
                 Select Format &amp; Quality
               </h2>
               <span className="text-[11px] font-mono text-[#6B7280] truncate max-w-[200px]">
-                {resolverEndpoint || DEFAULT_VIDEO_RESOLVER_ENDPOINT}
+                {effectiveCustomEndpoint || 'Auto-Fallback (3 servers)'}
               </span>
             </div>
 
