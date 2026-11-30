@@ -225,6 +225,7 @@ export const SUSPICIOUS_REDIRECT_DOMAINS: string[] = [
   'ogads.com',
   'adbluemedia.com',
   'trk.click',
+  'hai8g.com',
   'lucky-spin-win.com',
   'claim-reward-now.com',
   'update-android-apk.com',
@@ -540,7 +541,7 @@ export function buildShieldInjectionScript(
   var AD_URL_RE = /(\\/pagead\\/|\\/adserver\\b|\\/adservice\\b|\\/ads\\/(js|banner|iframe|vast)|\\/popunder\\b|\\/clickunder\\b|\\/(pixel|track|beacon|1x1)\\.gif\\b|\\/prebid(\\.min)?\\.js|adsbygoogle\\.js|coinhive|cryptonight\\.wasm|\\/g\\/collect\\?)/i;
   var REDIRECT_URL_RE = /([?&](clickid|subid|sub_id|aff_id|zoneid|bannerid|popunder|interstitial|pubid|offer_id)=|\\/(popunder|clickunder|redirect-offer|download-apk-free|android-update\\.apk|flash-player-update|cleaner-pro\\.apk|claim-prize|lucky-winner|spin-to-win)\\b)/i;
   var ANTI_ADBLOCK_RE = /(adblock(er)?\\s*(detected|enabled|active)|disable\\s*(your\\s*)?ad\\s*block|turn\\s*off\\s*(your\\s*)?ad\\s*block|whitelist\\s*(this\\s*)?(site|us)|using\\s*an?\\s*ad\\s*block|please\\s*disable\\s*(your\\s*)?ad)/i;
-  var DIRECT_FILE_RE = /\\.(mp4|mkv|webm|avi|mov|mp3|flac|aac|wav|m4a|zip|rar|7z|tar|gz|apk|pdf|docx?|xlsx?|pptx?|epub|iso|exe|dmg)(\\?|$)/i;
+  var DIRECT_FILE_RE = /\\.(apk|xapk|apks|obb|mp4|mkv|webm|avi|mov|m4v|mp3|flac|aac|wav|m4a|ogg|zip|rar|7z|tar|gz|bz2|xz|pdf|docx?|xlsx?|pptx?|epub|iso|exe|dmg|msi|deb|bin)(\\?|$)/i;
 
   function getBaseDomain(hostname) {
     var h = (hostname || '').toLowerCase().replace(/^www\\./, '');
@@ -768,48 +769,122 @@ export function buildShieldInjectionScript(
     }
   }, true);
 
-  // Route user-initiated window.open() download/redirect triggers smoothly while blocking background ad popups
-  var origWindowOpen = window.open;
-  window.open = function(url) {
-    var targetUrl = String(url || '').trim();
-    var recentlyInteracted = Date.now() - lastTrustedInteractionTime < 5000;
-    if (
-      recentlyInteracted &&
-      targetUrl &&
-      !isExplicitAdOrScamHost(targetUrl)
-    ) {
-      try {
-        var opened = typeof origWindowOpen === 'function' ? origWindowOpen.apply(window, arguments) : null;
-        if (opened) return opened;
-      } catch (e) {}
-      try {
-        location.assign(targetUrl);
-        return window;
-      } catch (e2) {}
-    }
-    notifyHost('redirect', targetUrl || 'popup-blocked');
+  function createBlockedWindowStub() {
+    var fakeLocation = {
+      href: '',
+      assign: function() {},
+      replace: function() {},
+      reload: function() {}
+    };
     return {
       closed: true,
+      opener: null,
       focus: function() {},
       blur: function() {},
       close: function() {},
       postMessage: function() {},
-      location: { href: '' }
+      location: fakeLocation,
+      document: {
+        open: function() { return this; },
+        write: function() {},
+        writeln: function() {},
+        close: function() {}
+      }
     };
+  }
+
+  function isDirectDownloadHref(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return false;
+    var trimmed = rawUrl.trim();
+    if (/^(blob:|data:)/i.test(trimmed)) return true;
+    try {
+      var u = new URL(trimmed, location.href);
+      return DIRECT_FILE_RE.test(u.pathname || '');
+    } catch (e) {
+      return DIRECT_FILE_RE.test(trimmed);
+    }
+  }
+
+  // Cromite-style window.open popup blocker:
+  // Silently block third-party ad/popup domains (like hai8g.com or any cross-domain popup
+  // that is NOT a direct binary download file) and blank popunder windows so the current
+  // page's simultaneous location.href / anchor navigation proceeds uninterrupted.
+  var origWindowOpen = window.open;
+  window.open = function(url) {
+    var targetUrl = String(url || '').trim();
+    var recentlyInteracted = Date.now() - lastTrustedInteractionTime < 4500;
+
+    // Block empty / about:blank popunder patterns (var w = window.open(''); w.location = adUrl)
+    if (!targetUrl || /^about:blank$/i.test(targetUrl)) {
+      notifyHost('redirect', targetUrl || 'popup-blank-blocked');
+      return createBlockedWindowStub();
+    }
+
+    // Allow direct binary download files (e.g., .apk, .zip, .mkv, blob:, data:) so native
+    // onCreateWindow routes them to Orvix's built-in downloader without overwriting the page
+    if (isDirectDownloadHref(targetUrl) && !isExplicitAdOrScamHost(targetUrl)) {
+      try {
+        if (typeof origWindowOpen === 'function') {
+          return origWindowOpen.apply(window, arguments);
+        }
+      } catch (e) {}
+      return createBlockedWindowStub();
+    }
+
+    var isSameSiteTarget = false;
+    try {
+      var parsedTarget = new URL(targetUrl, location.href);
+      isSameSiteTarget = isSameSiteHostname(parsedTarget.hostname);
+    } catch (e) {
+      isSameSiteTarget = false;
+    }
+
+    // Block ANY third-party window.open popup (different root domain from current page),
+    // any known ad/scam URL, or any unrequested background popup silently.
+    if (
+      !recentlyInteracted ||
+      !isSameSiteTarget ||
+      isExplicitAdOrScamHost(targetUrl) ||
+      isSuspiciousRedirect(targetUrl)
+    ) {
+      notifyHost('redirect', targetUrl || 'popup-blocked');
+      return createBlockedWindowStub();
+    }
+
+    // Same-site user-initiated window.open only — never fall back to location.assign()
+    // so we never overwrite a simultaneous navigation on the current page.
+    try {
+      if (typeof origWindowOpen === 'function') {
+        var opened = origWindowOpen.apply(window, arguments);
+        if (opened) return opened;
+      }
+    } catch (e) {}
+    return createBlockedWindowStub();
   };
 
-  // Block programmatic anchor clicks ONLY for explicit ad/scam domains; preserve cross-domain download links
+  // Block programmatic anchor clicks used as popunder workarounds (e.g., a.target='_blank'; a.click()
+  // to a third-party domain like hai8g.com), while preserving direct downloads & same-site navigation.
   var origAnchorClick = HTMLAnchorElement.prototype.click;
   HTMLAnchorElement.prototype.click = function() {
     var href = this.href || '';
     var isBlobOrData = /^(blob:|data:)/i.test(href);
-    var isExplicitDownload = this.hasAttribute('download') || DIRECT_FILE_RE.test(href);
+    var isExplicitDownload = this.hasAttribute('download') || isDirectDownloadHref(href);
     if (isBlobOrData || isExplicitDownload) {
       return origAnchorClick.apply(this, arguments);
     }
     if (isExplicitAdOrScamHost(href)) {
       notifyHost('redirect', href);
       return;
+    }
+    var targetAttr = (this.getAttribute('target') || this.target || '').toLowerCase();
+    if (targetAttr === '_blank') {
+      try {
+        var anchorUrl = new URL(href, location.href);
+        if (!isSameSiteHostname(anchorUrl.hostname)) {
+          notifyHost('redirect', href);
+          return;
+        }
+      } catch (e) {}
     }
     return origAnchorClick.apply(this, arguments);
   };
