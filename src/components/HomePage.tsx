@@ -1,6 +1,7 @@
 import React from 'react';
-import { EyeOff, Plus } from 'lucide-react';
+import { EyeOff, Film, Plus } from 'lucide-react';
 import { SpeedDialShortcut } from '../types/browser';
+import { isVideoDownloaderInternalUrl } from '../constants/browser';
 
 interface HomePageProps {
   isIncognito: boolean;
@@ -40,30 +41,33 @@ export const HomePage: React.FC<HomePageProps> = ({
           </div>
         )}
 
-        {/* Optional minimal Speed Dial icons (controlled by Settings toggle, off by default) */}
+        {/* Quick-links Speed Dial icons */}
         {showSpeedDial && (
           <div
             aria-label="Speed dial shortcuts"
             className="w-full max-w-md grid grid-cols-4 sm:grid-cols-6 gap-3"
           >
-            {shortcuts.map((sc) => (
-              <button
-                key={sc.id}
-                type="button"
-                onClick={() => onNavigate(sc.url)}
-                className="flex flex-col items-center gap-1.5 p-2 rounded-2xl hover:bg-black/5 dark:hover:bg-white/[0.05] transition-colors active:scale-95"
-              >
-                <span
-                  className="w-10 h-10 rounded-full flex items-center justify-center text-xs font-bold text-white"
-                  style={{ backgroundColor: sc.accent }}
+            {shortcuts.map((sc) => {
+              const isVideoTool = isVideoDownloaderInternalUrl(sc.url);
+              return (
+                <button
+                  key={sc.id}
+                  type="button"
+                  onClick={() => onNavigate(sc.url)}
+                  className="flex flex-col items-center gap-1.5 p-2 rounded-2xl hover:bg-black/5 dark:hover:bg-white/[0.05] transition-colors active:scale-95"
                 >
-                  {sc.shortCode}
-                </span>
-                <span className="text-[11px] text-slate-600 dark:text-[#9AA0A6] truncate max-w-full">
-                  {sc.title}
-                </span>
-              </button>
-            ))}
+                  <span
+                    className="w-10 h-10 rounded-full flex items-center justify-center text-xs font-bold text-white"
+                    style={{ backgroundColor: sc.accent }}
+                  >
+                    {isVideoTool ? <Film className="w-4 h-4" /> : sc.shortCode}
+                  </span>
+                  <span className="text-[11px] text-slate-600 dark:text-[#9AA0A6] truncate max-w-full">
+                    {sc.title}
+                  </span>
+                </button>
+              );
+            })}
 
             <button
               type="button"

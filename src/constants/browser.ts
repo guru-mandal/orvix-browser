@@ -135,6 +135,14 @@ export const DEFAULT_SHORTCUTS: SpeedDialShortcut[] = [
     isDefault: true,
   },
   {
+    id: 'shortcut-video-downloader',
+    title: 'Video Downloader',
+    url: 'orvix://video-downloader',
+    accent: '#10B981',
+    shortCode: 'VD',
+    isDefault: true,
+  },
+  {
     id: 'shortcut-telegram',
     title: 'Telegram',
     url: 'https://web.telegram.org',
@@ -143,6 +151,8 @@ export const DEFAULT_SHORTCUTS: SpeedDialShortcut[] = [
     isDefault: true,
   },
 ];
+
+export const DEFAULT_VIDEO_RESOLVER_ENDPOINT = 'https://api.cobalt.tools/api/json';
 
 export const DEFAULT_SETTINGS: BrowserSettings = {
   theme: 'dark',
@@ -168,7 +178,7 @@ export const DEFAULT_SETTINGS: BrowserSettings = {
   bottomAddressBar: false,
   closeTabOnBack: false,
   swipeGestures: true,
-  showSpeedDialOnNewTab: false,
+  showSpeedDialOnNewTab: true,
   pageZoom: 100,
   downloadLocation: '/storage/emulated/0/Download/OrvixBrowser',
   downloadWifiOnly: false,
@@ -176,6 +186,8 @@ export const DEFAULT_SETTINGS: BrowserSettings = {
   askBeforeDownload: false,
   developerMode: false,
   streamSnifferEnabled: true,
+  videoResolverEndpoint: DEFAULT_VIDEO_RESOLVER_ENDPOINT,
+  videoResolverApiKey: '',
   sitePermissions: {
     location: false,
     camera: false,
@@ -184,13 +196,40 @@ export const DEFAULT_SETTINGS: BrowserSettings = {
 };
 
 export const INTERNAL_DOWNLOADS_URL = 'orvix://downloads/';
+export const INTERNAL_VIDEO_DOWNLOADER_URL = 'orvix://video-downloader';
 
 export function isDownloadsInternalUrl(url: string): boolean {
   return /^(orvix|mandal|chrome):\/\/downloads\/?$/i.test(url.trim());
 }
 
+export function isVideoDownloaderInternalUrl(url: string): boolean {
+  return /^(orvix|mandal):\/\/video-downloader\/?$/i.test(url.trim());
+}
+
 export function isInternalBrowserUrl(url: string): boolean {
-  return isDownloadsInternalUrl(url);
+  return isDownloadsInternalUrl(url) || isVideoDownloaderInternalUrl(url);
+}
+
+const SUPPORTED_VIDEO_PLATFORM_HOSTS = [
+  'youtube.com',
+  'youtu.be',
+  'instagram.com',
+  'facebook.com',
+  'fb.watch',
+  'x.com',
+  'twitter.com',
+];
+
+export function isSupportedVideoPlatformUrl(url: string): boolean {
+  if (!url || !/^https?:\/\//i.test(url.trim())) return false;
+  try {
+    const host = new URL(url.trim()).hostname.toLowerCase().replace(/^www\./, '');
+    return SUPPORTED_VIDEO_PLATFORM_HOSTS.some(
+      (domain) => host === domain || host.endsWith(`.${domain}`)
+    );
+  } catch {
+    return false;
+  }
 }
 
 export const POPULAR_SUGGESTION_SITES: { title: string; domain: string; url: string }[] = [
@@ -203,6 +242,7 @@ export const POPULAR_SUGGESTION_SITES: { title: string; domain: string; url: str
   { title: 'Google Translate', domain: 'translate.google.com', url: 'https://translate.google.com' },
   { title: 'Reddit', domain: 'reddit.com', url: 'https://www.reddit.com' },
   { title: 'Internet Archive', domain: 'archive.org', url: 'https://archive.org' },
+  { title: 'Video Downloader', domain: 'orvix://video-downloader', url: 'orvix://video-downloader' },
   { title: 'Orvix Downloads', domain: 'orvix://downloads/', url: 'orvix://downloads/' },
 ];
 
@@ -419,6 +459,10 @@ export function resolveInputToUrl(input: string, engineId: SearchEngineId): stri
       : INTERNAL_DOWNLOADS_URL;
   }
 
+  if (isVideoDownloaderInternalUrl(trimmed)) {
+    return INTERNAL_VIDEO_DOWNLOADER_URL;
+  }
+
   if (isExternalAppScheme(trimmed) || trimmed.toLowerCase().startsWith('magnet:?')) {
     return trimmed;
   }
@@ -469,6 +513,9 @@ export function deriveTitleFromUrl(url: string): string {
   if (!url) return 'New tab';
   if (isDownloadsInternalUrl(url)) {
     return 'Downloads';
+  }
+  if (isVideoDownloaderInternalUrl(url)) {
+    return 'Video Downloader';
   }
   if (isExternalAppScheme(url)) {
     return getExternalSchemeLabel(url);

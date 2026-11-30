@@ -6,6 +6,7 @@ import {
   BrowserSettings,
   BrowserTab,
   ClosedTabEntry,
+  DetectedVideoStream,
   DownloadItem,
   HistoryItem,
   SearchEngineId,
@@ -16,6 +17,7 @@ import {
 } from './types/browser';
 import {
   DEFAULT_SHORTCUTS,
+  DEFAULT_VIDEO_RESOLVER_ENDPOINT,
   TRANSLATE_LANGUAGES,
   USER_AGENT_PROFILES,
   categorizeExtension,
@@ -30,6 +32,8 @@ import {
   isDownloadsInternalUrl,
   isExternalAppScheme,
   isInternalBrowserUrl,
+  isSupportedVideoPlatformUrl,
+  isVideoDownloaderInternalUrl,
   resolveInputToUrl,
   upgradeToHttpsIfNeeded,
 } from './constants/browser';
@@ -63,12 +67,14 @@ import {
   registerShieldEventListener,
   resumeNativeDownload,
   savePageOfflineSnapshot,
+  setNativeTabDesktopMode,
   shareUrlNative,
   syncNativeAdBlock,
   syncNativeCustomHeaders,
   syncNativeForceDarkMode,
   syncNativeOverlayState,
   syncNativeSitePermissions,
+  syncNativeStreamSniffer,
   syncNativeUserAgent,
   triggerFileDownload,
 } from './services/capacitorBridge';
@@ -90,6 +96,8 @@ import { PinLockModal } from './components/PinLockModal';
 import { SettingsAndShieldSheet } from './components/SettingsAndShieldSheet';
 import { AddShortcutModal } from './components/AddShortcutModal';
 import { AddToHomeScreenModal } from './components/AddToHomeScreenModal';
+import { VideoSnifferSheet } from './components/VideoSnifferSheet';
+import { VideoDownloaderPage } from './components/VideoDownloaderPage';
 import {
   ContextMenuModal,
   ContextMenuPayload,
@@ -155,6 +163,12 @@ export default function App() {
   const [pinModal, setPinModal] = useState<PinModalState | null>(null);
   const [addToHomeOpen, setAddToHomeOpen] = useState(false);
   const [downloadsOverlayOpen, setDownloadsOverlayOpen] = useState(false);
+  const [detectedVideosByTab, setDetectedVideosByTab] = useState<
+    Record<string, DetectedVideoStream[]>
+  >({});
+  const [videoSnifferOpen, setVideoSnifferOpen] = useState(false);
+  const [videoDownloaderOpen, setVideoDownloaderOpen] = useState(false);
+  const [videoDownloaderPrefillUrl, setVideoDownloaderPrefillUrl] = useState('');
   const [contextMenu, setContextMenu] = useState<ContextMenuPayload | null>(null);
   const [previewImage, setPreviewImage] = useState<{
     url: string;
@@ -168,6 +182,7 @@ export default function App() {
     useState<BeforeInstallPromptEvent | null>(null);
 
   const downloadsBackRef = useRef<(() => boolean) | null>(null);
+  const videoDownloaderBackRef = useRef<(() => boolean) | null>(null);
   const tabsRef = useRef<BrowserTab[]>(tabs);
   tabsRef.current = tabs;
 
@@ -203,11 +218,23 @@ export default function App() {
     let mounted = true;
     void loadInitialBrowserState().then((data) => {
       if (!mounted) return;
-      setShortcuts(data.shortcuts);
+      const videoDownloaderShortcut = DEFAULT_SHORTCUTS.find(
+        (s) => s.id === 'shortcut-video-downloader'
+      );
+      const mergedShortcuts =
+        videoDownloaderShortcut &&
+        !data.shortcuts.some((s) => isVideoDownloaderInternalUrl(s.url))
+          ? [videoDownloaderShortcut, ...data.shortcuts]
+          : data.shortcuts;
+      setShortcuts(mergedShortcuts);
       setBookmarks(data.bookmarks);
       setHistory(data.history);
       setDownloads(data.downloads);
-      setSettings(data.settings);
+      setSettings({
+        ...data.settings,
+        videoResolverEndpoint:
+          data.settings.videoResolverEndpoint || DEFAULT_VIDEO_RESOLVER_ENDPOINT,
+      });
       setShieldStats(data.shieldStats);
 
       if (data.tabs && data.tabs.length > 0) {
@@ -265,6 +292,7 @@ export default function App() {
       whitelistedDomains: settings.whitelistedDomains,
     });
     void syncNativeSitePermissions(settings.sitePermissions);
+    void syncNativeStreamSniffer(settings.streamSnifferEnabled);
   }, [settings, hydrated]);
 
   // Listen for live AdBlocker interception events (ad networks, trackers, miners, popups, redirects)
@@ -375,9 +403,14 @@ export default function App() {
       if (e.key === 'Escape') {
         if (previewImage) setPreviewImage(null);
         else if (contextMenu) setContextMenu(null);
+        else if (videoSnifferOpen) setVideoSnifferOpen(false);
         else if (pinModal) setPinModal(null);
         else if (addToHomeOpen) setAddToHomeOpen(false);
-        else if (downloadsOverlayOpen) {
+        else if (videoDownloaderOpen) {
+          if (!videoDownloaderBackRef.current?.()) {
+            setVideoDownloaderOpen(false);
+          }
+        } else if (downloadsOverlayOpen) {
           if (!downloadsBackRef.current?.()) {
             setDownloadsOverlayOpen(false);
           }
@@ -389,8 +422,10 @@ export default function App() {
   }, [
     previewImage,
     contextMenu,
+    videoSnifferOpen,
     pinModal,
     addToHomeOpen,
+    videoDownloaderOpen,
     downloadsOverlayOpen,
     activeSheet,
   ]);
@@ -578,20 +613,39 @@ export default function App() {
   }, [updateSettings, showToast]);
 
   const handleToggleDesktopSite = useCallback(() => {
-    setSettings((prev) => {
-      const nextDesktop = !prev.desktopSite;
-      showToast(
-        nextDesktop
-          ? 'Desktop site enabled (Windows Chrome)'
-          : 'Mobile site restored (Android)'
+    const currentTab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
+    const currentDesktop = currentTab
+      ? Boolean(currentTab.desktopSite ?? settings.desktopSite)
+      : settings.desktopSite;
+    const nextDesktop = !currentDesktop;
+
+    if (currentTab) {
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.id === currentTab.id
+            ? {
+                ...t,
+                desktopSite: nextDesktop,
+                reloadKey: hasNativeOrvixWebView() ? t.reloadKey : t.reloadKey + 1,
+              }
+            : t
+        )
       );
-      return {
-        ...prev,
-        desktopSite: nextDesktop,
-        userAgent: nextDesktop ? 'desktop-windows' : 'android-mobile',
-      };
-    });
-  }, [showToast]);
+      void setNativeTabDesktopMode(currentTab.id, nextDesktop, true);
+    }
+
+    setSettings((prev) => ({
+      ...prev,
+      desktopSite: nextDesktop,
+      userAgent: nextDesktop ? 'desktop-windows' : 'android-mobile',
+    }));
+
+    showToast(
+      nextDesktop
+        ? 'Desktop site enabled (reloading...)'
+        : 'Mobile site restored (reloading...)'
+    );
+  }, [settings.desktopSite, showToast]);
 
   const recordShieldHit = useCallback(
     (url: string, targetTabId?: string) => {
@@ -724,6 +778,16 @@ export default function App() {
       onPageStarted: ({ tabId, url, canGoBack: nativeBack, canGoForward: nativeForward }) => {
         if (!tabId) return;
         const cleanUrl = url && url !== 'about:blank' ? url : '';
+        if (cleanUrl) {
+          setDetectedVideosByTab((prev) => {
+            if (!prev[tabId] || prev[tabId].length === 0) return prev;
+            const first = prev[tabId][0];
+            if (first && first.pageUrl === cleanUrl) return prev;
+            const next = { ...prev };
+            delete next[tabId];
+            return next;
+          });
+        }
         setTabs((prev) =>
           prev.map((t) => {
             if (t.id !== tabId) return t;
@@ -907,6 +971,76 @@ export default function App() {
           });
         }
       },
+      onVideoDetected: ({
+        tabId,
+        url,
+        pageUrl,
+        title,
+        format,
+        quality,
+        mimeType,
+        sizeBytes,
+      }) => {
+        if (!tabId || !url) return;
+        setDetectedVideosByTab((prev) => {
+          const existing = prev[tabId] || [];
+          const matchIdx = existing.findIndex((s) => s.url === url);
+          if (matchIdx >= 0) {
+            const current = existing[matchIdx];
+            const updated: DetectedVideoStream = {
+              ...current,
+              title: title || current.title,
+              quality: quality || current.quality,
+              mimeType: mimeType || current.mimeType,
+              sizeBytes:
+                sizeBytes && sizeBytes > 0 ? sizeBytes : current.sizeBytes,
+            };
+            const clone = [...existing];
+            clone[matchIdx] = updated;
+            return { ...prev, [tabId]: clone };
+          }
+          const upperFmt = (format || 'MP4').toUpperCase();
+          const normalizedFormat: DetectedVideoStream['format'] =
+            upperFmt === 'HLS/M3U8' ||
+            upperFmt === 'WEBM' ||
+            upperFmt === 'MKV' ||
+            upperFmt === 'DASH' ||
+            upperFmt === 'VIDEO'
+              ? upperFmt
+              : 'MP4';
+          const nextStream: DetectedVideoStream = {
+            id: `vid-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            tabId,
+            url,
+            pageUrl,
+            title,
+            format: normalizedFormat,
+            quality,
+            mimeType,
+            sizeBytes,
+            detectedAt: Date.now(),
+          };
+          return {
+            ...prev,
+            [tabId]: [nextStream, ...existing].slice(0, 30),
+          };
+        });
+      },
+      onVideoFabClicked: ({ tabId, pageUrl }) => {
+        const currentTab = tabsRef.current.find(
+          (t) => t.id === (tabId || activeTabIdRef.current)
+        );
+        const resolvedPageUrl = pageUrl || currentTab?.url || '';
+        setActiveSheet(null);
+        if (isSupportedVideoPlatformUrl(resolvedPageUrl)) {
+          setVideoSnifferOpen(false);
+          setVideoDownloaderPrefillUrl(resolvedPageUrl);
+          setVideoDownloaderOpen(true);
+        } else {
+          setVideoDownloaderOpen(false);
+          setVideoSnifferOpen(true);
+        }
+      },
     });
   }, [recordHistoryVisit, startFileDownload, settings.downloadThreads]);
 
@@ -1003,7 +1137,19 @@ export default function App() {
       // 0. Open internal Downloads URL (`orvix://downloads/`) as a full-screen standalone overlay
       if (isDownloadsInternalUrl(resolvedUrl)) {
         setActiveSheet(null);
+        setVideoDownloaderOpen(false);
+        setVideoSnifferOpen(false);
         setDownloadsOverlayOpen(true);
+        return;
+      }
+
+      // 0b. Open internal Video Downloader (`orvix://video-downloader`) tool page
+      if (isVideoDownloaderInternalUrl(resolvedUrl)) {
+        setActiveSheet(null);
+        setDownloadsOverlayOpen(false);
+        setVideoSnifferOpen(false);
+        setVideoDownloaderPrefillUrl('');
+        setVideoDownloaderOpen(true);
         return;
       }
 
@@ -1112,7 +1258,17 @@ export default function App() {
     ) => {
       if (isDownloadsInternalUrl(rawUrl)) {
         setActiveSheet(null);
+        setVideoDownloaderOpen(false);
+        setVideoSnifferOpen(false);
         setDownloadsOverlayOpen(true);
+        return;
+      }
+      if (isVideoDownloaderInternalUrl(rawUrl)) {
+        setActiveSheet(null);
+        setDownloadsOverlayOpen(false);
+        setVideoSnifferOpen(false);
+        setVideoDownloaderPrefillUrl('');
+        setVideoDownloaderOpen(true);
         return;
       }
       if (!openInNewTab) {
@@ -1204,11 +1360,18 @@ export default function App() {
       const resolvedUrl = resolveInputToUrl(incoming, settings.searchEngine);
       if (!resolvedUrl) return;
       setDownloadsOverlayOpen(false);
+      setVideoDownloaderOpen(false);
+      setVideoSnifferOpen(false);
       setActiveSheet(null);
       setContextMenu(null);
       setPreviewImage(null);
       if (isDownloadsInternalUrl(resolvedUrl)) {
         setDownloadsOverlayOpen(true);
+        return;
+      }
+      if (isVideoDownloaderInternalUrl(resolvedUrl)) {
+        setVideoDownloaderPrefillUrl('');
+        setVideoDownloaderOpen(true);
         return;
       }
       openUrlInTab(resolvedUrl, true, false);
@@ -1300,6 +1463,12 @@ export default function App() {
       });
 
       void closeNativeWebViewTab(id);
+      setDetectedVideosByTab((prev) => {
+        if (!(id in prev)) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
 
       // Auto-wipe Incognito cookies & cache when Incognito tab(s) close
       if (closingTab.isIncognito) {
@@ -1419,6 +1588,10 @@ export default function App() {
   const isDownloadsOpen =
     downloadsOverlayOpen || Boolean(activeTab && isDownloadsInternalUrl(activeTab.url));
 
+  const isVideoDownloaderOpen =
+    videoDownloaderOpen ||
+    Boolean(activeTab && isVideoDownloaderInternalUrl(activeTab.url));
+
   const handleCloseDownloadsOverlay = useCallback(() => {
     setDownloadsOverlayOpen(false);
     if (activeTab && isDownloadsInternalUrl(activeTab.url)) {
@@ -1430,9 +1603,30 @@ export default function App() {
     }
   }, [activeTab, tabs.length, handleCloseTab, handleHome]);
 
+  const handleCloseVideoDownloader = useCallback(() => {
+    setVideoDownloaderOpen(false);
+    if (activeTab && isVideoDownloaderInternalUrl(activeTab.url)) {
+      if (tabs.length > 1 && !activeTab.isPinned) {
+        handleCloseTab(activeTab.id);
+      } else {
+        handleHome();
+      }
+    }
+  }, [activeTab, tabs.length, handleCloseTab, handleHome]);
+
+  const handleOpenVideoDownloader = useCallback((prefillUrl = '') => {
+    setActiveSheet(null);
+    setDownloadsOverlayOpen(false);
+    setVideoSnifferOpen(false);
+    setVideoDownloaderPrefillUrl(prefillUrl);
+    setVideoDownloaderOpen(true);
+  }, []);
+
   const hasOverlayOpen = Boolean(
     activeSheet ||
       isDownloadsOpen ||
+      isVideoDownloaderOpen ||
+      videoSnifferOpen ||
       contextMenu ||
       previewImage ||
       addToHomeOpen ||
@@ -1447,8 +1641,8 @@ export default function App() {
   }, [hasOverlayOpen]);
 
   // Android Hardware / Gesture Back Button Listener
-  // Checks and closes any open Image Viewer, Context Menu, Downloads 3-dot dropdown/settings,
-  // Downloads overlay, Browser Menu/Sheets, or Address Bar focus first so navigation never gets stuck.
+  // Checks and closes any open Image Viewer, Context Menu, Video Sniffer, Video Downloader,
+  // Downloads 3-dot dropdown/settings, Downloads overlay, Browser Menu/Sheets, or Address Bar focus first.
   useEffect(() => {
     const unregister = registerHardwareBackButton(() => {
       if (previewImage) {
@@ -1459,12 +1653,23 @@ export default function App() {
         setContextMenu(null);
         return;
       }
+      if (videoSnifferOpen) {
+        setVideoSnifferOpen(false);
+        return;
+      }
       if (pinModal) {
         setPinModal(null);
         return;
       }
       if (addToHomeOpen) {
         setAddToHomeOpen(false);
+        return;
+      }
+      if (isVideoDownloaderOpen) {
+        if (videoDownloaderBackRef.current?.()) {
+          return;
+        }
+        handleCloseVideoDownloader();
         return;
       }
       if (isDownloadsOpen) {
@@ -1548,8 +1753,11 @@ export default function App() {
   }, [
     previewImage,
     contextMenu,
+    videoSnifferOpen,
     pinModal,
     addToHomeOpen,
+    isVideoDownloaderOpen,
+    handleCloseVideoDownloader,
     isDownloadsOpen,
     handleCloseDownloadsOverlay,
     activeSheet,
@@ -2202,7 +2410,10 @@ export default function App() {
       )}
 
       {/* Full-Height Primary Viewport: Clean #121516 New Tab Canvas OR Embedded Web Page */}
-      {activeTab && (activeTab.url === '' || isDownloadsInternalUrl(activeTab.url)) ? (
+      {activeTab &&
+      (activeTab.url === '' ||
+        isDownloadsInternalUrl(activeTab.url) ||
+        isVideoDownloaderInternalUrl(activeTab.url)) ? (
         <HomePage
           isIncognito={activeTab.isIncognito}
           showSpeedDial={settings.showSpeedDialOnNewTab}
@@ -2217,7 +2428,7 @@ export default function App() {
           reloadKey={activeTab.reloadKey}
           isIncognito={activeTab.isIncognito}
           overlayHidden={hasOverlayOpen}
-          desktopSite={settings.desktopSite}
+          desktopSite={activeTab.desktopSite ?? settings.desktopSite}
           userAgent={settings.userAgent}
           customUserAgent={settings.customUserAgent}
           customReferer={settings.customReferer}
@@ -2263,6 +2474,30 @@ export default function App() {
         />
       ) : null}
 
+      {/* Floating Download Video Pill Button (Web Preview; Android renders native pill above WebView) */}
+      {!hasNativeOrvixWebView() &&
+        !hasOverlayOpen &&
+        settings.streamSnifferEnabled &&
+        activeTab &&
+        activeTab.url &&
+        !isInternalBrowserUrl(activeTab.url) &&
+        ((detectedVideosByTab[activeTab.id]?.length ?? 0) > 0 ||
+          isSupportedVideoPlatformUrl(activeTab.url)) && (
+          <button
+            type="button"
+            onClick={() => {
+              if (isSupportedVideoPlatformUrl(activeTab.url)) {
+                handleOpenVideoDownloader(activeTab.url);
+              } else {
+                setVideoSnifferOpen(true);
+              }
+            }}
+            className="fixed right-4 bottom-5 z-30 h-10 px-4 rounded-full bg-[#161B1F]/95 border border-emerald-500 text-[#F1F5F9] text-[13px] font-semibold shadow-xl flex items-center gap-1.5 hover:bg-[#1E252B] active:scale-95 transition-all"
+          >
+            <span>↓ Download Video</span>
+          </button>
+        )}
+
       {/* Overlays, Sheets & Modals */}
       <AnimatePresence>
         {activeSheet === 'tabs' && activeTab && (
@@ -2294,6 +2529,7 @@ export default function App() {
             pageBlockedCount={activeTab.pageBlockedCount ?? 0}
             isCurrentSiteWhitelisted={isCurrentSiteWhitelisted}
             canInstallPwa={Boolean(deferredInstallPrompt)}
+            desktopSiteChecked={activeTab.desktopSite ?? settings.desktopSite}
             onClose={() => setActiveSheet(null)}
             onBack={handleBack}
             onForward={handleForward}
@@ -2314,6 +2550,11 @@ export default function App() {
               })
             }
             onOpenDownloadsTab={handleOpenDownloadsTab}
+            onOpenVideoDownloader={() =>
+              handleOpenVideoDownloader(
+                isSupportedVideoPlatformUrl(activeTab.url) ? activeTab.url : ''
+              )
+            }
             onOpenSheet={handleOpenSheet}
             onTranslatePage={handleTranslatePage}
           />
@@ -2445,6 +2686,66 @@ export default function App() {
             }}
             onClosePage={handleCloseDownloadsOverlay}
             backHandlerRef={downloadsBackRef}
+          />
+        )}
+
+        {/* Smart Video Sniffer Bottom-Sheet Modal */}
+        {videoSnifferOpen && activeTab && (
+          <VideoSnifferSheet
+            streams={detectedVideosByTab[activeTab.id] || []}
+            pageUrl={activeTab.url}
+            onClose={() => setVideoSnifferOpen(false)}
+            onDownloadStream={(stream) => {
+              const ext =
+                stream.format === 'HLS/M3U8'
+                  ? 'm3u8'
+                  : stream.format === 'WEBM'
+                    ? 'webm'
+                    : stream.format === 'MKV'
+                      ? 'mkv'
+                      : stream.format === 'DASH'
+                        ? 'mpd'
+                        : 'mp4';
+              const cleanBase = (stream.title || 'orvix_video')
+                .replace(/[\\/:*?"<>|]+/g, '_')
+                .replace(/\s+/g, '_')
+                .slice(0, 64);
+              const qualityPart = stream.quality ? `_${stream.quality}` : '';
+              const filename = `${cleanBase}${qualityPart}.${ext}`;
+              startFileDownload(stream.url, false, {
+                filename,
+                totalBytes: stream.sizeBytes,
+                referer: stream.pageUrl || activeTab.url,
+              });
+            }}
+            onOpenVideoDownloader={(prefill) =>
+              handleOpenVideoDownloader(prefill || activeTab.url)
+            }
+          />
+        )}
+
+        {/* Built-in Multi-Platform Video Downloader Tool (orvix://video-downloader) */}
+        {isVideoDownloaderOpen && (
+          <VideoDownloaderPage
+            initialUrl={videoDownloaderPrefillUrl}
+            resolverEndpoint={
+              settings.videoResolverEndpoint || DEFAULT_VIDEO_RESOLVER_ENDPOINT
+            }
+            resolverApiKey={settings.videoResolverApiKey || ''}
+            onUpdateResolverConfig={(endpoint, apiKey) =>
+              updateSettings({
+                videoResolverEndpoint: endpoint,
+                videoResolverApiKey: apiKey,
+              })
+            }
+            onStartDownload={(downloadUrl, filename, _mimeType, referer) => {
+              startFileDownload(downloadUrl, false, {
+                filename,
+                referer,
+              });
+            }}
+            onClose={handleCloseVideoDownloader}
+            backHandlerRef={videoDownloaderBackRef}
           />
         )}
 

@@ -13,6 +13,8 @@ import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -22,6 +24,8 @@ import android.os.Looper;
 import android.os.Message;
 import android.provider.MediaStore;
 import android.util.Base64;
+import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
@@ -42,6 +46,7 @@ import android.webkit.WebStorage;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+import android.widget.TextView;
 import android.widget.Toast;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -57,6 +62,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -87,6 +93,9 @@ public class OrvixWebViewPlugin extends Plugin {
 
     private static final String DEFAULT_MOBILE_UA =
         "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
+
+    private static final String DESKTOP_CHROME_UA =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
     private static final Set<String> MULTI_PART_TLDS = new HashSet<>(
         Arrays.asList(
@@ -146,14 +155,95 @@ public class OrvixWebViewPlugin extends Plugin {
         "},true);" +
         "})();";
 
+    /**
+     * Lightweight media sniffer observer injected on webpages to detect playable `<video>` sources,
+     * `<source>` tags, and passive XHR/Fetch `.mp4`/`.m3u8`/`.webm`/`.mpd` video streams.
+     */
+    private static final String VIDEO_SNIFFER_HELPER_JS =
+        "(function(){" +
+        "if(window.__ORVIX_VIDEO_SNIFFER__)return;window.__ORVIX_VIDEO_SNIFFER__=true;" +
+        "var seen=new Set();" +
+        "var mediaRe=/\\.(mp4|m3u8|webm|mpd|mov|mkv)(\\?|#|$)/i;" +
+        "var skipRe=/\\.(ts|m4s|vtt|srt|jpg|jpeg|png|webp|gif|svg|css|js)(\\?|#|$)/i;" +
+        "function detectFmt(u,m){" +
+        "var l=(u||'').toLowerCase();var ml=(m||'').toLowerCase();" +
+        "if(l.indexOf('.m3u8')!==-1||ml.indexOf('mpegurl')!==-1)return 'HLS/M3U8';" +
+        "if(l.indexOf('.mpd')!==-1||ml.indexOf('dash+xml')!==-1)return 'DASH';" +
+        "if(l.indexOf('.webm')!==-1||ml.indexOf('webm')!==-1)return 'WEBM';" +
+        "if(l.indexOf('.mkv')!==-1||ml.indexOf('matroska')!==-1)return 'MKV';" +
+        "return 'MP4';" +
+        "}" +
+        "function report(rawUrl,mime,quality){" +
+        "if(!rawUrl||typeof rawUrl!=='string')return;" +
+        "var u=rawUrl.trim();" +
+        "if(!/^https?:\\/\\//i.test(u))return;" +
+        "if(skipRe.test(u))return;" +
+        "if(!mediaRe.test(u)&&(!mime||mime.toLowerCase().indexOf('video/')!==0&&mime.toLowerCase().indexOf('mpegurl')===-1))return;" +
+        "if(seen.has(u))return;seen.add(u);" +
+        "try{" +
+        "if(window.OrvixMediaBridge&&window.OrvixMediaBridge.onVideoDetected){" +
+        "window.OrvixMediaBridge.onVideoDetected(u,detectFmt(u,mime),quality||'',document.title||'',mime||'');" +
+        "}" +
+        "}catch(e){}" +
+        "}" +
+        "function scanNode(v){" +
+        "if(!v||v.tagName!=='VIDEO')return;" +
+        "var q=v.videoHeight?(v.videoHeight+'p'):'';" +
+        "if(v.currentSrc&&/^https?:\\/\\//i.test(v.currentSrc))report(v.currentSrc,'video/mp4',q);" +
+        "if(v.src&&/^https?:\\/\\//i.test(v.src))report(v.src,'video/mp4',q);" +
+        "var srcs=v.querySelectorAll('source[src]');" +
+        "for(var i=0;i<srcs.length;i++){" +
+        "var s=srcs[i];" +
+        "var su=s.src||s.getAttribute('src')||'';" +
+        "var sq=s.getAttribute('label')||s.getAttribute('size')||s.getAttribute('res')||q;" +
+        "report(su,s.getAttribute('type')||'video/mp4',sq);" +
+        "}" +
+        "}" +
+        "function scanAll(){" +
+        "try{var vs=document.querySelectorAll('video');for(var i=0;i<vs.length;i++)scanNode(vs[i]);}catch(e){}" +
+        "}" +
+        "document.addEventListener('loadedmetadata',function(e){if(e.target&&e.target.tagName==='VIDEO')scanNode(e.target);},true);" +
+        "document.addEventListener('play',function(e){if(e.target&&e.target.tagName==='VIDEO')scanNode(e.target);},true);" +
+        "try{" +
+        "var mo=new MutationObserver(function(){scanAll();});" +
+        "if(document.documentElement)mo.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src']});" +
+        "}catch(e){}" +
+        "try{" +
+        "var origFetch=window.fetch;" +
+        "if(typeof origFetch==='function'){" +
+        "window.fetch=function(input,init){" +
+        "try{" +
+        "var fu=typeof input==='string'?input:(input&&input.url?input.url:'');" +
+        "if(fu&&mediaRe.test(fu)&&!skipRe.test(fu))report(new URL(fu,location.href).href,'','');" +
+        "}catch(e){}" +
+        "return origFetch.apply(this,arguments);" +
+        "};" +
+        "}" +
+        "}catch(e){}" +
+        "try{" +
+        "var origOpen=XMLHttpRequest.prototype.open;" +
+        "XMLHttpRequest.prototype.open=function(method,url){" +
+        "try{" +
+        "if(typeof url==='string'&&mediaRe.test(url)&&!skipRe.test(url))report(new URL(url,location.href).href,'','');" +
+        "}catch(e){}" +
+        "return origOpen.apply(this,arguments);" +
+        "};" +
+        "}catch(e){}" +
+        "scanAll();" +
+        "setTimeout(scanAll,1200);" +
+        "})();";
+
     private FrameLayout hostContainer;
     private FrameLayout fullscreenContainer;
+    private TextView videoFabView;
     private View customFullscreenView;
     private WebChromeClient.CustomViewCallback customFullscreenCallback;
 
     private final Map<String, WebView> tabWebViews = new HashMap<>();
     private final Map<String, String> tabCurrentUrls = new ConcurrentHashMap<>();
     private final Map<String, String> tabCurrentHosts = new ConcurrentHashMap<>();
+    private final Map<String, Boolean> tabDesktopModes = new ConcurrentHashMap<>();
+    private final Map<String, Set<String>> tabSniffedVideos = new ConcurrentHashMap<>();
     private final Set<String> incognitoTabs = ConcurrentHashMap.newKeySet();
     private final ExecutorService ioExecutor = Executors.newCachedThreadPool();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -163,6 +253,7 @@ public class OrvixWebViewPlugin extends Plugin {
     private volatile boolean blockPopups = true;
     private volatile boolean redirectLock = true;
     private volatile boolean forceDarkMode = false;
+    private volatile boolean streamSnifferEnabled = true;
     private volatile boolean allowCamera = false;
     private volatile boolean allowMicrophone = false;
 
@@ -349,7 +440,69 @@ public class OrvixWebViewPlugin extends Plugin {
         hostContainer.setVisibility(View.GONE);
         ViewGroup.MarginLayoutParams lp = new ViewGroup.MarginLayoutParams(1, 1);
         parent.addView(hostContainer, lp);
+        ensureVideoFabOnUiThread();
         applyBoundsOnUiThread(lastX, lastY, lastWidth, lastHeight);
+    }
+
+    private void ensureVideoFabOnUiThread() {
+        if (hostContainer == null || videoFabView != null) return;
+        float density = getContext().getResources().getDisplayMetrics().density;
+        TextView pill = new TextView(getContext());
+        pill.setText("\u2193 Download Video");
+        pill.setTextColor(Color.parseColor("#F1F5F9"));
+        pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        pill.setTypeface(Typeface.DEFAULT_BOLD);
+        int padH = Math.round(16f * density);
+        int padV = Math.round(10f * density);
+        pill.setPadding(padH, padV, padH, padV);
+
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.RECTANGLE);
+        bg.setCornerRadius(24f * density);
+        bg.setColor(Color.parseColor("#EE161B1F"));
+        bg.setStroke(Math.max(1, Math.round(1.2f * density)), Color.parseColor("#10B981"));
+        pill.setBackground(bg);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            pill.setElevation(10f * density);
+        }
+        pill.setClickable(true);
+        pill.setFocusable(true);
+        pill.setVisibility(View.GONE);
+        pill.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+            String tid = activeTabId != null ? activeTabId : "";
+            String pageUrl = tid.isEmpty() ? "" : tabCurrentUrls.getOrDefault(tid, "");
+            JSObject payload = new JSObject();
+            payload.put("tabId", tid);
+            payload.put("pageUrl", pageUrl != null ? pageUrl : "");
+            notifyListeners("videoFabClicked", payload);
+        });
+
+        FrameLayout.LayoutParams fabLp = new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        fabLp.gravity = Gravity.BOTTOM | Gravity.END;
+        fabLp.rightMargin = Math.round(16f * density);
+        fabLp.bottomMargin = Math.round(18f * density);
+        hostContainer.addView(pill, fabLp);
+        videoFabView = pill;
+    }
+
+    private void updateVideoFabVisibilityOnUiThread() {
+        if (videoFabView == null || hostContainer == null) return;
+        boolean shouldShow = false;
+        if (streamSnifferEnabled && !overlayOpen && isContainerVisible && activeTabId != null) {
+            Set<String> sniffed = tabSniffedVideos.get(activeTabId);
+            String currentUrl = tabCurrentUrls.get(activeTabId);
+            if ((sniffed != null && !sniffed.isEmpty()) || isSupportedVideoPlatformUrl(currentUrl)) {
+                shouldShow = true;
+            }
+        }
+        videoFabView.setVisibility(shouldShow ? View.VISIBLE : View.GONE);
+        if (shouldShow) {
+            hostContainer.bringChildToFront(videoFabView);
+        }
     }
 
     private void applyBoundsOnUiThread(float x, float y, float width, float height) {
@@ -424,7 +577,7 @@ public class OrvixWebViewPlugin extends Plugin {
         // WebChromeClient.onCreateWindow without overwriting the active main WebView.
         settings.setSupportMultipleWindows(true);
         settings.setJavaScriptCanOpenWindowsAutomatically(!(adBlockEnabled && blockPopups));
-        settings.setUserAgentString(activeUserAgent);
+        settings.setUserAgentString(resolveUserAgentForTab(tabId));
         if (isIncognito) {
             settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
             settings.setSaveFormData(false);
@@ -436,8 +589,9 @@ public class OrvixWebViewPlugin extends Plugin {
         cookieManager.setAcceptCookie(!isIncognito);
         cookieManager.setAcceptThirdPartyCookies(webView, !isIncognito);
 
-        // Attach JS bridge for smooth blob: and data: downloads into Android Downloads folder
+        // Attach JS bridges for blob:/data: downloads and live video stream sniffing
         webView.addJavascriptInterface(new OrvixDownloadBridge(tabId), "OrvixDownloadBridge");
+        webView.addJavascriptInterface(new OrvixMediaBridge(tabId), "OrvixMediaBridge");
 
         webView.setWebViewClient(new WebViewClient() {
             @Override
@@ -445,43 +599,42 @@ public class OrvixWebViewPlugin extends Plugin {
                 WebView view,
                 WebResourceRequest request
             ) {
-                if (
-                    adBlockEnabled &&
-                    request != null &&
-                    !request.isForMainFrame() &&
-                    request.getUrl() != null
-                ) {
-                    String pageHost = tabCurrentHosts.get(tabId);
-                    // Skip all filtering if the user whitelisted the current site
-                    if (pageHost != null && isHostInSet(pageHost, whitelistedDomains)) {
-                        return super.shouldInterceptRequest(view, request);
-                    }
-
+                if (request != null && request.getUrl() != null) {
                     String reqUrl = request.getUrl().toString();
                     String reqHost = request.getUrl().getHost();
 
-                    // NEVER block first-party (same-domain / subdomain) scripts, timers, or XHR/Fetch calls
-                    // so file-hosting countdowns & dynamic "Download Now" button generators always work
-                    if (reqHost != null && pageHost != null && isSameSiteHost(reqHost, pageHost)) {
-                        return super.shouldInterceptRequest(view, request);
+                    if (adBlockEnabled && !request.isForMainFrame()) {
+                        String pageHost = tabCurrentHosts.get(tabId);
+                        boolean pageWhitelisted =
+                            pageHost != null && isHostInSet(pageHost, whitelistedDomains);
+                        boolean sameSite =
+                            reqHost != null && pageHost != null && isSameSiteHost(reqHost, pageHost);
+
+                        // NEVER block whitelisted sites or first-party scripts/timers/XHR
+                        if (!pageWhitelisted && !sameSite) {
+                            if (
+                                (reqHost != null && isHostInSet(reqHost, blockedDomains)) ||
+                                matchesUrlToken(reqUrl)
+                            ) {
+                                emitShieldBlocked(tabId, "ad", reqUrl);
+                                Map<String, String> headers = new HashMap<>();
+                                headers.put("Access-Control-Allow-Origin", "*");
+                                headers.put("Cache-Control", "no-store");
+                                return new WebResourceResponse(
+                                    "text/plain",
+                                    "utf-8",
+                                    200,
+                                    "OK",
+                                    headers,
+                                    new ByteArrayInputStream(new byte[0])
+                                );
+                            }
+                        }
                     }
 
-                    if (
-                        (reqHost != null && isHostInSet(reqHost, blockedDomains)) ||
-                        matchesUrlToken(reqUrl)
-                    ) {
-                        emitShieldBlocked(tabId, "ad", reqUrl);
-                        Map<String, String> headers = new HashMap<>();
-                        headers.put("Access-Control-Allow-Origin", "*");
-                        headers.put("Cache-Control", "no-store");
-                        return new WebResourceResponse(
-                            "text/plain",
-                            "utf-8",
-                            200,
-                            "OK",
-                            headers,
-                            new ByteArrayInputStream(new byte[0])
-                        );
+                    // Passive Smart Video Sniffer on allowed media requests
+                    if (streamSnifferEnabled && !request.isForMainFrame()) {
+                        inspectNetworkVideoRequest(tabId, reqUrl);
                     }
                 }
                 return super.shouldInterceptRequest(view, request);
@@ -539,7 +692,12 @@ public class OrvixWebViewPlugin extends Plugin {
                 if (url == null || url.isEmpty() || "about:blank".equalsIgnoreCase(url)) {
                     return;
                 }
+                String prevUrl = tabCurrentUrls.get(tabId);
+                if (prevUrl != null && !prevUrl.equals(url)) {
+                    tabSniffedVideos.remove(tabId);
+                }
                 recordTabUrl(tabId, url);
+                updateVideoFabVisibilityOnUiThread();
                 // Early-inject AdBlock / window.open popup shield before slow page resources finish
                 injectActiveScripts(tabId, view);
                 JSObject payload = new JSObject();
@@ -556,7 +714,12 @@ public class OrvixWebViewPlugin extends Plugin {
                 if (url == null || url.isEmpty() || "about:blank".equalsIgnoreCase(url)) {
                     return;
                 }
+                String prevUrl = tabCurrentUrls.get(tabId);
+                if (prevUrl != null && !prevUrl.equals(url)) {
+                    tabSniffedVideos.remove(tabId);
+                }
                 recordTabUrl(tabId, url);
+                updateVideoFabVisibilityOnUiThread();
                 JSObject payload = new JSObject();
                 payload.put("tabId", tabId);
                 payload.put("url", url);
@@ -573,6 +736,7 @@ public class OrvixWebViewPlugin extends Plugin {
                 }
                 recordTabUrl(tabId, url);
                 injectActiveScripts(tabId, view);
+                updateVideoFabVisibilityOnUiThread();
                 JSObject payload = new JSObject();
                 payload.put("tabId", tabId);
                 payload.put("url", url);
@@ -1066,6 +1230,244 @@ public class OrvixWebViewPlugin extends Plugin {
         }
     }
 
+    /**
+     * JavaScript interface exposed as `window.OrvixMediaBridge` inside every WebView tab
+     * so detected `<video>` / `<source>` / XHR / Fetch playable video streams are reported
+     * to Orvix's Smart Video Sniffer and trigger the floating `↓ Download Video` pill.
+     */
+    private final class OrvixMediaBridge {
+
+        private final String tabId;
+
+        OrvixMediaBridge(String tabId) {
+            this.tabId = tabId;
+        }
+
+        @JavascriptInterface
+        public void onVideoDetected(
+            final String url,
+            final String format,
+            final String quality,
+            final String title,
+            final String mimeType
+        ) {
+            if (!streamSnifferEnabled || url == null || url.trim().isEmpty()) return;
+            registerDetectedVideoStream(tabId, url.trim(), format, quality, title, mimeType);
+        }
+    }
+
+    private static boolean isSupportedVideoPlatformUrl(String url) {
+        if (url == null || url.trim().isEmpty()) return false;
+        try {
+            Uri uri = Uri.parse(url.trim());
+            String host = uri.getHost();
+            if (host == null || host.isEmpty()) return false;
+            String h = host.toLowerCase(Locale.ROOT);
+            return (
+                h.equals("youtube.com") ||
+                h.endsWith(".youtube.com") ||
+                h.equals("youtu.be") ||
+                h.equals("instagram.com") ||
+                h.endsWith(".instagram.com") ||
+                h.equals("facebook.com") ||
+                h.endsWith(".facebook.com") ||
+                h.equals("fb.watch") ||
+                h.equals("x.com") ||
+                h.endsWith(".x.com") ||
+                h.equals("twitter.com") ||
+                h.endsWith(".twitter.com")
+            );
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void inspectNetworkVideoRequest(final String tabId, final String reqUrl) {
+        if (reqUrl == null || reqUrl.isEmpty()) return;
+        String lower = reqUrl.toLowerCase(Locale.ROOT);
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) return;
+
+        // Strip query/fragment for extension matching
+        String pathPart = lower;
+        int qIdx = pathPart.indexOf('?');
+        if (qIdx >= 0) pathPart = pathPart.substring(0, qIdx);
+        int hIdx = pathPart.indexOf('#');
+        if (hIdx >= 0) pathPart = pathPart.substring(0, hIdx);
+
+        // Ignore small HLS/DASH segment chunks and non-video assets
+        if (
+            pathPart.endsWith(".ts") ||
+            pathPart.endsWith(".m4s") ||
+            pathPart.endsWith(".vtt") ||
+            pathPart.endsWith(".srt") ||
+            pathPart.endsWith(".js") ||
+            pathPart.endsWith(".css") ||
+            pathPart.endsWith(".png") ||
+            pathPart.endsWith(".jpg") ||
+            pathPart.endsWith(".jpeg") ||
+            pathPart.endsWith(".webp") ||
+            pathPart.endsWith(".gif")
+        ) {
+            return;
+        }
+
+        String format = null;
+        String mimeType = "video/mp4";
+        if (pathPart.endsWith(".mp4") || pathPart.endsWith(".m4v") || lower.contains("mime=video%2fmp4")) {
+            format = "MP4";
+            mimeType = "video/mp4";
+        } else if (pathPart.endsWith(".m3u8") || lower.contains("format=m3u8")) {
+            format = "HLS/M3U8";
+            mimeType = "application/vnd.apple.mpegurl";
+        } else if (pathPart.endsWith(".webm") || lower.contains("mime=video%2fwebm")) {
+            format = "WEBM";
+            mimeType = "video/webm";
+        } else if (pathPart.endsWith(".mpd")) {
+            format = "DASH";
+            mimeType = "application/dash+xml";
+        } else if (pathPart.endsWith(".mkv")) {
+            format = "MKV";
+            mimeType = "video/x-matroska";
+        } else if (pathPart.endsWith(".mov")) {
+            format = "MP4";
+            mimeType = "video/quicktime";
+        }
+
+        if (format == null) return;
+        registerDetectedVideoStream(tabId, reqUrl, format, guessQualityFromUrl(reqUrl), "", mimeType);
+    }
+
+    private static String guessQualityFromUrl(String url) {
+        if (url == null) return "";
+        String lower = url.toLowerCase(Locale.ROOT);
+        if (lower.contains("2160p") || lower.contains("4k")) return "2160p";
+        if (lower.contains("1440p")) return "1440p";
+        if (lower.contains("1080p") || lower.contains("_1080") || lower.contains("-1080")) return "1080p";
+        if (lower.contains("720p") || lower.contains("_720") || lower.contains("-720")) return "720p";
+        if (lower.contains("480p") || lower.contains("_480") || lower.contains("-480")) return "480p";
+        if (lower.contains("360p") || lower.contains("_360") || lower.contains("-360")) return "360p";
+        return "";
+    }
+
+    private void registerDetectedVideoStream(
+        final String tabId,
+        final String videoUrl,
+        final String rawFormat,
+        final String rawQuality,
+        final String rawTitle,
+        final String rawMime
+    ) {
+        if (tabId == null || videoUrl == null || videoUrl.isEmpty()) return;
+        Set<String> set = tabSniffedVideos.computeIfAbsent(
+            tabId,
+            k -> ConcurrentHashMap.newKeySet()
+        );
+        if (set.size() >= 30 || !set.add(videoUrl)) {
+            return;
+        }
+
+        final String format = (rawFormat != null && !rawFormat.isEmpty()) ? rawFormat : "MP4";
+        final String quality = (rawQuality != null && !rawQuality.isEmpty())
+            ? rawQuality
+            : guessQualityFromUrl(videoUrl);
+        final String pageUrl = tabCurrentUrls.getOrDefault(tabId, "");
+        final String mimeType = (rawMime != null && !rawMime.isEmpty())
+            ? rawMime
+            : ("HLS/M3U8".equals(format) ? "application/vnd.apple.mpegurl" : "video/mp4");
+
+        emitVideoDetected(tabId, videoUrl, pageUrl, rawTitle, format, quality, mimeType, -1L);
+        mainHandler.post(this::updateVideoFabVisibilityOnUiThread);
+
+        // Probe file size asynchronously for direct video files (skip HLS/DASH playlists)
+        if (!"HLS/M3U8".equals(format) && !"DASH".equals(format)) {
+            ioExecutor.execute(() -> {
+                long sizeBytes = probeContentLength(videoUrl, pageUrl, tabId);
+                if (sizeBytes > 0) {
+                    emitVideoDetected(
+                        tabId,
+                        videoUrl,
+                        pageUrl,
+                        rawTitle,
+                        format,
+                        quality,
+                        mimeType,
+                        sizeBytes
+                    );
+                }
+            });
+        }
+    }
+
+    private long probeContentLength(String targetUrl, String refererUrl, String tabId) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(targetUrl).openConnection();
+            conn.setRequestMethod("HEAD");
+            conn.setConnectTimeout(4500);
+            conn.setReadTimeout(4500);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("User-Agent", resolveUserAgentForTab(tabId));
+            String cookies = CookieManager.getInstance().getCookie(targetUrl);
+            if (cookies != null && !cookies.isEmpty()) {
+                conn.setRequestProperty("Cookie", cookies);
+            }
+            if (refererUrl != null && !refererUrl.isEmpty()) {
+                conn.setRequestProperty("Referer", refererUrl);
+            }
+            int code = conn.getResponseCode();
+            if (code >= 200 && code < 400) {
+                long len = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
+                    ? conn.getContentLengthLong()
+                    : conn.getContentLength();
+                return len > 0 ? len : -1L;
+            }
+        } catch (Exception ignored) {
+            // Optional metadata probe
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
+        }
+        return -1L;
+    }
+
+    private void emitVideoDetected(
+        String tabId,
+        String url,
+        String pageUrl,
+        String title,
+        String format,
+        String quality,
+        String mimeType,
+        long sizeBytes
+    ) {
+        JSObject payload = new JSObject();
+        payload.put("tabId", tabId != null ? tabId : "");
+        payload.put("url", url != null ? url : "");
+        payload.put("pageUrl", pageUrl != null ? pageUrl : "");
+        payload.put("title", title != null ? title : "");
+        payload.put("format", format != null ? format : "MP4");
+        payload.put("quality", quality != null ? quality : "");
+        payload.put("mimeType", mimeType != null ? mimeType : "video/mp4");
+        payload.put("sizeBytes", sizeBytes);
+        notifyListeners("videoDetected", payload);
+    }
+
+    private String resolveUserAgentForTab(String tabId) {
+        if (tabId != null) {
+            Boolean tabOverride = tabDesktopModes.get(tabId);
+            if (tabOverride != null) {
+                return tabOverride ? DESKTOP_CHROME_UA : DEFAULT_MOBILE_UA;
+            }
+        }
+        if (desktopMode) {
+            return DESKTOP_CHROME_UA;
+        }
+        return (activeUserAgent != null && !activeUserAgent.isEmpty())
+            ? activeUserAgent
+            : DEFAULT_MOBILE_UA;
+    }
+
     private void enqueueNativeDownload(
         final String tabId,
         final String url,
@@ -1429,6 +1831,11 @@ public class OrvixWebViewPlugin extends Plugin {
         // Always attach lightweight blob:/data: anchor download bridge on every page
         view.evaluateJavascript(BLOB_DOWNLOAD_HELPER_JS, null);
 
+        // Attach Smart Video Sniffer DOM/Media observer when enabled
+        if (streamSnifferEnabled) {
+            view.evaluateJavascript(VIDEO_SNIFFER_HELPER_JS, null);
+        }
+
         String pageHost = tabCurrentHosts.get(tabId);
         boolean isWhitelisted = pageHost != null && isHostInSet(pageHost, whitelistedDomains);
 
@@ -1588,6 +1995,7 @@ public class OrvixWebViewPlugin extends Plugin {
             );
         }
         activeTabId = tabId;
+        updateVideoFabVisibilityOnUiThread();
     }
 
     @PluginMethod
@@ -1631,14 +2039,15 @@ public class OrvixWebViewPlugin extends Plugin {
                 hostContainer.addView(wv);
             } else {
                 WebSettings ws = wv.getSettings();
-                if (!activeUserAgent.equals(ws.getUserAgentString())) {
-                    ws.setUserAgentString(activeUserAgent);
+                String expectedUa = resolveUserAgentForTab(tabId);
+                if (!expectedUa.equals(ws.getUserAgentString())) {
+                    ws.setUserAgentString(expectedUa);
                 }
             }
 
-            showTabWebViewOnUiThread(tabId);
             isContainerVisible = visible;
             hostContainer.setVisibility(visible ? View.VISIBLE : View.GONE);
+            showTabWebViewOnUiThread(tabId);
 
             // Strictly load ONLY for newly created WebViews or explicit UI navigations/reloads —
             // NEVER re-call loadUrl() during live HTTP 301/302 redirect chains or when switching back
@@ -1696,6 +2105,7 @@ public class OrvixWebViewPlugin extends Plugin {
             if (hostContainer != null) {
                 hostContainer.setVisibility(visible ? View.VISIBLE : View.GONE);
             }
+            updateVideoFabVisibilityOnUiThread();
             call.resolve();
         });
     }
@@ -1703,6 +2113,7 @@ public class OrvixWebViewPlugin extends Plugin {
     @PluginMethod
     public void setOverlayOpen(PluginCall call) {
         overlayOpen = Boolean.TRUE.equals(call.getBoolean("open", false));
+        getActivity().runOnUiThread(this::updateVideoFabVisibilityOnUiThread);
         call.resolve();
     }
 
@@ -1789,6 +2200,8 @@ public class OrvixWebViewPlugin extends Plugin {
         WebView wv = tabWebViews.remove(tabId);
         tabCurrentUrls.remove(tabId);
         tabCurrentHosts.remove(tabId);
+        tabDesktopModes.remove(tabId);
+        tabSniffedVideos.remove(tabId);
         boolean wasIncognito = incognitoTabs.remove(tabId);
         if (wv != null) {
             wv.stopLoading();
@@ -1807,6 +2220,7 @@ public class OrvixWebViewPlugin extends Plugin {
             if (hostContainer != null) {
                 hostContainer.setVisibility(View.GONE);
             }
+            updateVideoFabVisibilityOnUiThread();
         }
     }
 
@@ -1818,12 +2232,126 @@ public class OrvixWebViewPlugin extends Plugin {
             activeUserAgent = ua;
         }
         getActivity().runOnUiThread(() -> {
-            for (WebView wv : tabWebViews.values()) {
-                wv.getSettings().setUserAgentString(activeUserAgent);
+            for (Map.Entry<String, WebView> entry : tabWebViews.entrySet()) {
+                WebView wv = entry.getValue();
+                wv.getSettings().setUserAgentString(resolveUserAgentForTab(entry.getKey()));
                 wv.getSettings().setUseWideViewPort(true);
                 wv.getSettings().setLoadWithOverviewMode(true);
             }
             call.resolve();
+        });
+    }
+
+    @PluginMethod
+    public void setTabDesktopMode(PluginCall call) {
+        final String tabId = call.getString("tabId", activeTabId);
+        final boolean enabled = Boolean.TRUE.equals(call.getBoolean("desktopMode", false));
+        final boolean shouldReload = Boolean.TRUE.equals(call.getBoolean("reload", true));
+        if (tabId == null || tabId.isEmpty()) {
+            call.resolve();
+            return;
+        }
+        tabDesktopModes.put(tabId, enabled);
+        getActivity().runOnUiThread(() -> {
+            WebView wv = tabWebViews.get(tabId);
+            if (wv != null) {
+                WebSettings ws = wv.getSettings();
+                ws.setUserAgentString(enabled ? DESKTOP_CHROME_UA : DEFAULT_MOBILE_UA);
+                ws.setUseWideViewPort(true);
+                ws.setLoadWithOverviewMode(true);
+                if (shouldReload) {
+                    String currentUrl = wv.getUrl();
+                    if (currentUrl != null && !currentUrl.isEmpty() && !"about:blank".equalsIgnoreCase(currentUrl)) {
+                        wv.reload();
+                    }
+                }
+            }
+            call.resolve();
+        });
+    }
+
+    @PluginMethod
+    public void setStreamSnifferEnabled(PluginCall call) {
+        streamSnifferEnabled = Boolean.TRUE.equals(call.getBoolean("enabled", true));
+        getActivity().runOnUiThread(() -> {
+            if (streamSnifferEnabled) {
+                for (WebView wv : tabWebViews.values()) {
+                    wv.evaluateJavascript(VIDEO_SNIFFER_HELPER_JS, null);
+                }
+            }
+            updateVideoFabVisibilityOnUiThread();
+            call.resolve();
+        });
+    }
+
+    @PluginMethod
+    public void resolveVideoApi(PluginCall call) {
+        final String endpoint = call.getString("endpoint", "");
+        final String body = call.getString("body", "{}");
+        final String apiKey = call.getString("apiKey", "");
+        if (endpoint == null || endpoint.trim().isEmpty()) {
+            call.reject("Missing resolver endpoint URL");
+            return;
+        }
+
+        ioExecutor.execute(() -> {
+            HttpURLConnection conn = null;
+            try {
+                conn = (HttpURLConnection) new URL(endpoint.trim()).openConnection();
+                conn.setRequestMethod("POST");
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(20000);
+                conn.setDoOutput(true);
+                conn.setInstanceFollowRedirects(true);
+                conn.setRequestProperty("Accept", "application/json");
+                conn.setRequestProperty("Content-Type", "application/json");
+                conn.setRequestProperty("User-Agent", DESKTOP_CHROME_UA);
+                if (apiKey != null && !apiKey.trim().isEmpty()) {
+                    String trimmedKey = apiKey.trim();
+                    if (trimmedKey.contains(" ")) {
+                        conn.setRequestProperty("Authorization", trimmedKey);
+                    } else {
+                        conn.setRequestProperty("Authorization", "Api-Key " + trimmedKey);
+                    }
+                }
+
+                byte[] payloadBytes = (body != null ? body : "{}").getBytes(StandardCharsets.UTF_8);
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(payloadBytes);
+                    os.flush();
+                }
+
+                int status = conn.getResponseCode();
+                InputStream stream = (status >= 200 && status < 400)
+                    ? conn.getInputStream()
+                    : conn.getErrorStream();
+                String responseBody = "";
+                if (stream != null) {
+                    try (
+                        InputStream in = stream;
+                        ByteArrayOutputStream baos = new ByteArrayOutputStream()
+                    ) {
+                        byte[] buf = new byte[8192];
+                        int n;
+                        while ((n = in.read(buf)) != -1) {
+                            baos.write(buf, 0, n);
+                        }
+                        responseBody = new String(baos.toByteArray(), StandardCharsets.UTF_8);
+                    }
+                }
+
+                JSObject res = new JSObject();
+                res.put("status", status);
+                res.put("ok", status >= 200 && status < 300);
+                res.put("body", responseBody);
+                call.resolve(res);
+            } catch (Exception e) {
+                call.reject(e.getMessage() != null ? e.getMessage() : "Resolver request failed");
+            } finally {
+                if (conn != null) {
+                    conn.disconnect();
+                }
+            }
         });
     }
 
@@ -2246,8 +2774,9 @@ public class OrvixWebViewPlugin extends Plugin {
     }
 
     /**
-     * Opens a downloaded file (especially images) cleanly via Intent.ACTION_VIEW with
-     * FileProvider / MediaStore content:// URI and FLAG_GRANT_READ_URI_PERMISSION.
+     * Opens a downloaded file cleanly via MainActivity.installApk (for .apk packages) or
+     * Intent.ACTION_VIEW with FileProvider / MediaStore content:// URI and
+     * FLAG_GRANT_READ_URI_PERMISSION.
      */
     @PluginMethod
     public void openDownloadedFile(PluginCall call) {
@@ -2257,6 +2786,19 @@ public class OrvixWebViewPlugin extends Plugin {
 
         ioExecutor.execute(() -> {
             try {
+                if (isApkDownload(filename, providedMime, localUriStr)) {
+                    final File apkFile = resolveApkFileForInstall(localUriStr, filename);
+                    if (apkFile == null || !apkFile.exists() || getActivity() == null) {
+                        resolveBooleanResult(call, "opened", false);
+                        return;
+                    }
+                    getActivity().runOnUiThread(() -> {
+                        boolean launched = MainActivity.installApk(apkFile);
+                        resolveBooleanResult(call, "opened", launched);
+                    });
+                    return;
+                }
+
                 Uri targetUri = resolveDownloadedContentUri(localUriStr, filename);
                 if (targetUri == null) {
                     resolveBooleanResult(call, "opened", false);
@@ -2286,6 +2828,107 @@ public class OrvixWebViewPlugin extends Plugin {
                 resolveBooleanResult(call, "opened", false);
             }
         });
+    }
+
+    private static boolean isApkDownload(String filename, String mimeType, String localUriStr) {
+        if (
+            mimeType != null &&
+            "application/vnd.android.package-archive".equalsIgnoreCase(mimeType.trim())
+        ) {
+            return true;
+        }
+        if (filename != null && filename.trim().toLowerCase(Locale.ROOT).endsWith(".apk")) {
+            return true;
+        }
+        if (localUriStr != null && localUriStr.trim().toLowerCase(Locale.ROOT).endsWith(".apk")) {
+            return true;
+        }
+        return false;
+    }
+
+    @SuppressWarnings("deprecation")
+    private File resolveApkFileForInstall(String localUriStr, String filename) {
+        // 1. Direct file:// URI if readable
+        if (localUriStr != null && !localUriStr.trim().isEmpty()) {
+            try {
+                Uri parsed = Uri.parse(localUriStr.trim());
+                if ("file".equalsIgnoreCase(parsed.getScheme()) && parsed.getPath() != null) {
+                    File direct = new File(parsed.getPath());
+                    if (direct.exists() && direct.canRead() && direct.length() > 0) {
+                        return direct;
+                    }
+                }
+            } catch (Exception ignored) {
+                // Fall through
+            }
+        }
+
+        String cleanName = sanitizeFilename(
+            (filename != null && !filename.trim().isEmpty())
+                ? filename
+                : "orvix_install_" + System.currentTimeMillis() + ".apk"
+        );
+        if (!cleanName.toLowerCase(Locale.ROOT).endsWith(".apk")) {
+            cleanName = cleanName + ".apk";
+        }
+
+        // 2. Public Downloads directory File if directly readable
+        try {
+            File downloadsDir = Environment.getExternalStoragePublicDirectory(
+                Environment.DIRECTORY_DOWNLOADS
+            );
+            if (downloadsDir != null) {
+                File candidate = new File(downloadsDir, cleanName);
+                if (candidate.exists() && candidate.canRead() && candidate.length() > 0) {
+                    return candidate;
+                }
+            }
+        } catch (Exception ignored) {
+            // Fall through to MediaStore content:// stream copy
+        }
+
+        // 3. Copy MediaStore content:// URI into app cache/orvix_apks so FileProvider.getUriForFile
+        //    produces a reliable content:// URI accepted by Package Installer on Android 8-15
+        Uri contentUri = resolveDownloadedContentUri(localUriStr, filename);
+        if (contentUri == null) {
+            return null;
+        }
+
+        try {
+            File apkCacheDir = new File(getContext().getCacheDir(), "orvix_apks");
+            if (!apkCacheDir.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                apkCacheDir.mkdirs();
+            }
+            File[] staleFiles = apkCacheDir.listFiles();
+            if (staleFiles != null) {
+                for (File stale : staleFiles) {
+                    if (!stale.getName().equals(cleanName)) {
+                        //noinspection ResultOfMethodCallIgnored
+                        stale.delete();
+                    }
+                }
+            }
+
+            File cachedApk = new File(apkCacheDir, cleanName);
+            try (
+                InputStream in = getContext().getContentResolver().openInputStream(contentUri);
+                FileOutputStream out = new FileOutputStream(cachedApk)
+            ) {
+                if (in == null) {
+                    return null;
+                }
+                byte[] buf = new byte[16 * 1024];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    out.write(buf, 0, n);
+                }
+                out.flush();
+            }
+            return (cachedApk.exists() && cachedApk.length() > 0) ? cachedApk : null;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private void resolveBooleanResult(PluginCall call, String key, boolean value) {
@@ -2408,6 +3051,9 @@ public class OrvixWebViewPlugin extends Plugin {
         }
         if (filename != null && !filename.isEmpty()) {
             String lower = filename.toLowerCase(Locale.ROOT);
+            if (lower.endsWith(".apk")) {
+                return "application/vnd.android.package-archive";
+            }
             if (
                 lower.endsWith(".jpg") ||
                 lower.endsWith(".jpeg") ||
@@ -2530,6 +3176,8 @@ public class OrvixWebViewPlugin extends Plugin {
                 tabWebViews.clear();
                 tabCurrentUrls.clear();
                 tabCurrentHosts.clear();
+                tabDesktopModes.clear();
+                tabSniffedVideos.clear();
                 incognitoTabs.clear();
             });
         }

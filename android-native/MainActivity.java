@@ -5,13 +5,19 @@ import android.app.Activity;
 import android.app.SearchManager;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.speech.RecognizerIntent;
+import android.widget.Toast;
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
 import com.getcapacitor.BridgeActivity;
+import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -31,9 +37,11 @@ public class MainActivity extends BridgeActivity {
     private final List<AudioPermissionCallback> pendingAudioCallbacks =
         new CopyOnWriteArrayList<>();
     private volatile VoiceSearchCallback pendingVoiceCallback = null;
+    private volatile File pendingApkFile = null;
 
     private ActivityResultLauncher<String> audioPermissionLauncher;
     private ActivityResultLauncher<Intent> voiceSearchLauncher;
+    private ActivityResultLauncher<Intent> unknownSourcesLauncher;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -71,6 +79,29 @@ public class MainActivity extends BridgeActivity {
                     }
                 }
                 cb.onResult("", "canceled");
+            }
+        );
+
+        unknownSourcesLauncher = registerForActivityResult(
+            new ActivityResultContracts.StartActivityForResult(),
+            result -> {
+                File apkToInstall = pendingApkFile;
+                pendingApkFile = null;
+                if (apkToInstall == null || !apkToInstall.exists()) {
+                    return;
+                }
+                if (
+                    Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+                    getPackageManager().canRequestPackageInstalls()
+                ) {
+                    launchApkInstallerIntent(apkToInstall);
+                } else {
+                    Toast.makeText(
+                        this,
+                        "Enable 'Allow from this source' in Settings to install APKs",
+                        Toast.LENGTH_SHORT
+                    ).show();
+                }
             }
         );
 
@@ -180,6 +211,68 @@ public class MainActivity extends BridgeActivity {
                 }
             });
         });
+    }
+
+    public static boolean installApk(final File apkFile) {
+        final MainActivity activity = activeActivity;
+        if (activity == null || apkFile == null || !apkFile.exists()) {
+            return false;
+        }
+        return activity.installApkFile(apkFile);
+    }
+
+    public boolean installApkFile(final File apkFile) {
+        if (apkFile == null || !apkFile.exists()) {
+            return false;
+        }
+        if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !getPackageManager().canRequestPackageInstalls()
+        ) {
+            pendingApkFile = apkFile;
+            Toast.makeText(
+                this,
+                "Allow Orvix Browser to install unknown apps",
+                Toast.LENGTH_SHORT
+            ).show();
+            Intent settingsIntent = new Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:" + getPackageName())
+            );
+            try {
+                unknownSourcesLauncher.launch(settingsIntent);
+                return true;
+            } catch (Exception e) {
+                try {
+                    settingsIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(settingsIntent);
+                    return true;
+                } catch (Exception ignored) {
+                    return false;
+                }
+            }
+        }
+        return launchApkInstallerIntent(apkFile);
+    }
+
+    private boolean launchApkInstallerIntent(final File apkFile) {
+        try {
+            Uri apkUri = FileProvider.getUriForFile(
+                this,
+                getPackageName() + ".fileprovider",
+                apkFile
+            );
+            Intent installIntent = new Intent(Intent.ACTION_VIEW);
+            installIntent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+            installIntent.addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK
+            );
+            startActivity(installIntent);
+            return true;
+        } catch (Exception e) {
+            Toast.makeText(this, "Unable to open APK installer", Toast.LENGTH_SHORT).show();
+            return false;
+        }
     }
 
     @Override

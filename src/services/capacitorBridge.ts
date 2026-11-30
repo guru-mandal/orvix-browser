@@ -106,6 +106,23 @@ interface CapacitorWindow extends Window {
           userAgent: string;
           desktopMode: boolean;
         }) => Promise<void>;
+        setTabDesktopMode?: (options: {
+          tabId: string;
+          desktopMode: boolean;
+          reload?: boolean;
+        }) => Promise<void>;
+        setStreamSnifferEnabled?: (options: {
+          enabled: boolean;
+        }) => Promise<void>;
+        resolveVideoApi?: (options: {
+          endpoint: string;
+          body: string;
+          apiKey?: string;
+        }) => Promise<{
+          status: number;
+          ok: boolean;
+          body: string;
+        }>;
         setAdBlockEnabled: (options: {
           enabled: boolean;
           blockPopups?: boolean;
@@ -132,7 +149,9 @@ interface CapacitorWindow extends Window {
             | 'downloadProgress'
             | 'contextMenu'
             | 'externalUrl'
-            | 'hardwareBack',
+            | 'hardwareBack'
+            | 'videoDetected'
+            | 'videoFabClicked',
           callback: (event: {
             kind?: 'ad' | 'redirect' | 'image' | 'link';
             id?: string;
@@ -143,6 +162,10 @@ interface CapacitorWindow extends Window {
             pageUrl?: string;
             title?: string;
             filename?: string;
+            format?: string;
+            quality?: string;
+            mimeType?: string;
+            sizeBytes?: number;
             contentLength?: number;
             downloadedBytes?: number;
             totalBytes?: number;
@@ -445,6 +468,20 @@ export interface NativeWebViewEventHandlers {
     title?: string;
     pageUrl?: string;
   }) => void;
+  onVideoDetected?: (evt: {
+    tabId: string;
+    url: string;
+    pageUrl: string;
+    title?: string;
+    format: string;
+    quality?: string;
+    mimeType?: string;
+    sizeBytes?: number;
+  }) => void;
+  onVideoFabClicked?: (evt: {
+    tabId: string;
+    pageUrl: string;
+  }) => void;
 }
 
 export function registerNativeWebViewEvents(
@@ -583,6 +620,37 @@ export function registerNativeWebViewEvents(
             linkUrl: evt.linkUrl || undefined,
             title: evt.title || undefined,
             pageUrl: evt.pageUrl || undefined,
+          });
+        })
+      );
+    }
+    if (handlers.onVideoDetected) {
+      attach(
+        plugin.addListener('videoDetected', (evt) => {
+          if (removed || !evt.url) return;
+          handlers.onVideoDetected?.({
+            tabId: evt.tabId || '',
+            url: evt.url,
+            pageUrl: evt.pageUrl || '',
+            title: evt.title || undefined,
+            format: evt.format || 'MP4',
+            quality: evt.quality || undefined,
+            mimeType: evt.mimeType || undefined,
+            sizeBytes:
+              typeof evt.sizeBytes === 'number' && evt.sizeBytes > 0
+                ? evt.sizeBytes
+                : undefined,
+          });
+        })
+      );
+    }
+    if (handlers.onVideoFabClicked) {
+      attach(
+        plugin.addListener('videoFabClicked', (evt) => {
+          if (removed) return;
+          handlers.onVideoFabClicked?.({
+            tabId: evt.tabId || '',
+            pageUrl: evt.pageUrl || '',
           });
         })
       );
@@ -1127,6 +1195,79 @@ export async function syncNativeUserAgent(
       desktopMode: profile === 'desktop-windows',
     });
   }
+}
+
+export async function setNativeTabDesktopMode(
+  tabId: string,
+  desktopMode: boolean,
+  reload = true
+): Promise<void> {
+  const win = window as CapacitorWindow;
+  const webViewPlugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (webViewPlugin?.setTabDesktopMode) {
+    try {
+      await webViewPlugin.setTabDesktopMode({ tabId, desktopMode, reload });
+    } catch {
+      // Safe fallback in web preview
+    }
+  }
+}
+
+export async function syncNativeStreamSniffer(enabled: boolean): Promise<void> {
+  const win = window as CapacitorWindow;
+  const webViewPlugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (webViewPlugin?.setStreamSnifferEnabled) {
+    try {
+      await webViewPlugin.setStreamSnifferEnabled({ enabled });
+    } catch {
+      // Safe fallback in web preview
+    }
+  }
+}
+
+export async function resolveVideoApiNative(
+  endpoint: string,
+  payload: Record<string, unknown>,
+  apiKey?: string
+): Promise<{ ok: boolean; status: number; body: string }> {
+  const serialized = JSON.stringify(payload);
+  const win = window as CapacitorWindow;
+  const webViewPlugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (webViewPlugin?.resolveVideoApi) {
+    const res = await webViewPlugin.resolveVideoApi({
+      endpoint,
+      body: serialized,
+      apiKey: apiKey || '',
+    });
+    return {
+      ok: Boolean(res?.ok),
+      status: typeof res?.status === 'number' ? res.status : 0,
+      body: typeof res?.body === 'string' ? res.body : '',
+    };
+  }
+
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    'Content-Type': 'application/json',
+  };
+  const trimmedKey = (apiKey || '').trim();
+  if (trimmedKey) {
+    headers.Authorization = trimmedKey.includes(' ')
+      ? trimmedKey
+      : `Api-Key ${trimmedKey}`;
+  }
+
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers,
+    body: serialized,
+  });
+  const bodyText = await response.text();
+  return {
+    ok: response.ok,
+    status: response.status,
+    body: bodyText,
+  };
 }
 
 export async function syncNativeCustomHeaders(refererInput: string): Promise<void> {

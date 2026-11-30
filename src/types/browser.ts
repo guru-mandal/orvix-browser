@@ -60,6 +60,20 @@ export interface BrowserTab {
   pageBlockedCount?: number;
   nativeCanGoBack?: boolean;
   nativeCanGoForward?: boolean;
+  desktopSite?: boolean;
+}
+
+export interface DetectedVideoStream {
+  id: string;
+  tabId: string;
+  url: string;
+  pageUrl: string;
+  title?: string;
+  format: 'MP4' | 'HLS/M3U8' | 'WEBM' | 'MKV' | 'DASH' | 'VIDEO';
+  quality?: string;
+  mimeType?: string;
+  sizeBytes?: number;
+  detectedAt: number;
 }
 
 export interface ClosedTabEntry {
@@ -140,6 +154,8 @@ export interface BrowserSettings {
   askBeforeDownload: boolean;
   developerMode: boolean;
   streamSnifferEnabled: boolean;
+  videoResolverEndpoint: string;
+  videoResolverApiKey?: string;
   sitePermissions: SitePermissions;
 }
 

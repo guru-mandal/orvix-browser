@@ -21,6 +21,7 @@ import {
   PinOff,
   PlusSquare,
   Smartphone,
+  Film,
 } from 'lucide-react';
 import {
   ActiveSheet,
@@ -48,6 +49,7 @@ interface BrowserMenuProps {
   pageBlockedCount: number;
   isCurrentSiteWhitelisted: boolean;
   canInstallPwa: boolean;
+  desktopSiteChecked: boolean;
   onClose: () => void;
   onBack: () => void;
   onForward: () => void;
@@ -60,6 +62,7 @@ interface BrowserMenuProps {
   onToggleWhitelistCurrentSite: () => void;
   onToggleTheme: () => void;
   onOpenDownloadsTab: () => void;
+  onOpenVideoDownloader: () => void;
   onOpenSheet: (sheet: ActiveSheet) => void;
   onTranslatePage: (lang: TranslateLanguage) => void;
 }
@@ -79,6 +82,7 @@ export const BrowserMenu: React.FC<BrowserMenuProps> = ({
   pageBlockedCount,
   isCurrentSiteWhitelisted,
   canInstallPwa,
+  desktopSiteChecked,
   onClose,
   onBack,
   onForward,
@@ -91,6 +95,7 @@ export const BrowserMenu: React.FC<BrowserMenuProps> = ({
   onToggleWhitelistCurrentSite,
   onToggleTheme,
   onOpenDownloadsTab,
+  onOpenVideoDownloader,
   onOpenSheet,
   onTranslatePage,
 }) => {
@@ -264,6 +269,14 @@ export const BrowserMenu: React.FC<BrowserMenuProps> = ({
             }}
           />
           <MenuActionRow
+            icon={<Film className="w-[18px] h-[18px] text-emerald-500" />}
+            label="Video Downloader"
+            onClick={() => {
+              onOpenVideoDownloader();
+              onClose();
+            }}
+          />
+          <MenuActionRow
             icon={<History className="w-[18px] h-[18px]" />}
             label="History"
             meta={`${historyCount}`}
@@ -322,8 +335,11 @@ export const BrowserMenu: React.FC<BrowserMenuProps> = ({
           <MenuToggleRow
             icon={<Monitor className="w-[18px] h-[18px]" />}
             label="Desktop site"
-            checked={settings.desktopSite}
-            onClick={onToggleDesktopSite}
+            checked={desktopSiteChecked}
+            onClick={() => {
+              onToggleDesktopSite();
+              onClose();
+            }}
           />
           <MenuToggleRow
             icon={
