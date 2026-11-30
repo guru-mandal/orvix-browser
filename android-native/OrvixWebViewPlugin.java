@@ -2,6 +2,8 @@ package com.mandal.orvix;
 
 import android.annotation.SuppressLint;
 import android.app.DownloadManager;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
@@ -10,9 +12,14 @@ import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.Message;
 import android.provider.MediaStore;
 import android.util.Base64;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
@@ -159,11 +166,39 @@ public class OrvixWebViewPlugin extends Plugin {
     private final Set<String> whitelistedDomains = ConcurrentHashMap.newKeySet();
     private final Set<String> urlTokens = ConcurrentHashMap.newKeySet();
 
+    private static volatile OrvixWebViewPlugin activeInstance = null;
+    private static volatile String pendingExternalUrl = null;
+
     private float lastX = 0f;
     private float lastY = 92f;
     private float lastWidth = 360f;
     private float lastHeight = 600f;
     private boolean isContainerVisible = false;
+
+    @Override
+    public void load() {
+        super.load();
+        activeInstance = this;
+    }
+
+    public static void dispatchIncomingUrl(String url) {
+        if (url == null || url.trim().isEmpty()) return;
+        final String trimmed = url.trim();
+        OrvixWebViewPlugin instance = activeInstance;
+        if (instance != null && instance.hasListeners("externalUrl")) {
+            pendingExternalUrl = null;
+            JSObject payload = new JSObject();
+            payload.put("url", trimmed);
+            instance.notifyListeners("externalUrl", payload);
+        } else {
+            pendingExternalUrl = trimmed;
+            if (instance != null) {
+                JSObject payload = new JSObject();
+                payload.put("url", trimmed);
+                instance.notifyListeners("externalUrl", payload);
+            }
+        }
+    }
 
     private void ensureHostContainerOnUiThread() {
         if (hostContainer != null) return;
@@ -210,7 +245,9 @@ public class OrvixWebViewPlugin extends Plugin {
     }
 
     private void recordTabUrl(String tabId, String url) {
-        if (tabId == null || url == null || url.isEmpty()) return;
+        if (tabId == null || url == null || url.isEmpty() || "about:blank".equalsIgnoreCase(url)) {
+            return;
+        }
         tabCurrentUrls.put(tabId, url);
         try {
             Uri parsed = Uri.parse(url);
@@ -246,8 +283,10 @@ public class OrvixWebViewPlugin extends Plugin {
         settings.setDisplayZoomControls(false);
         settings.setAllowFileAccess(true);
         settings.setAllowContentAccess(true);
-        settings.setSupportMultipleWindows(false);
-        settings.setJavaScriptCanOpenWindowsAutomatically(false);
+        // Enable multi-window routing so target="_blank" & window.open() download triggers
+        // are captured cleanly in WebChromeClient.onCreateWindow and loaded in the current tab
+        settings.setSupportMultipleWindows(true);
+        settings.setJavaScriptCanOpenWindowsAutomatically(true);
         settings.setUserAgentString(activeUserAgent);
         if (isIncognito) {
             settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
@@ -323,6 +362,13 @@ public class OrvixWebViewPlugin extends Plugin {
                     : "";
                 String urlStr = uri.toString();
 
+                // Always return false for http:// and https:// URLs so WebView follows the full
+                // 301/302 redirect chain (e.g., fast-dl.one -> nexdrive.you -> final file stream)
+                // naturally without cancelling navigation or snapping the URL bar back.
+                if ("http".equals(scheme) || "https".equals(scheme)) {
+                    return false;
+                }
+
                 // Route blob: and data: navigation URLs directly through native download handler
                 if ("blob".equals(scheme) || "data".equals(scheme)) {
                     enqueueNativeDownload(
@@ -337,61 +383,60 @@ public class OrvixWebViewPlugin extends Plugin {
                     return true;
                 }
 
-                // Dispatch non-HTTP external schemes (tg://, upi://, intent://, mailto:, tel:, whatsapp://)
-                if (!"http".equals(scheme) && !"https".equals(scheme)) {
-                    try {
-                        Intent intent = "intent".equals(scheme)
-                            ? Intent.parseUri(urlStr, Intent.URI_INTENT_SCHEME)
-                            : new Intent(Intent.ACTION_VIEW, uri);
-                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                        getContext().startActivity(intent);
-                    } catch (Exception ignored) {
-                        // Ignore unsupported external schemes
-                    }
-                    return true;
+                // Dispatch non-HTTP external schemes (tg://, upi://, intent://, mailto:, tel:, whatsapp://, magnet:)
+                try {
+                    Intent intent = "intent".equals(scheme)
+                        ? Intent.parseUri(urlStr, Intent.URI_INTENT_SCHEME)
+                        : new Intent(Intent.ACTION_VIEW, uri);
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    getContext().startActivity(intent);
+                } catch (Exception ignored) {
+                    // Ignore unsupported external schemes
                 }
-
-                // Block unrequested third-party ad/scam redirect chains when AdBlocker is active & site not whitelisted
-                String host = uri.getHost();
-                String pageHost = tabCurrentHosts.get(tabId);
-                boolean pageWhitelisted = pageHost != null && isHostInSet(pageHost, whitelistedDomains);
-                boolean isSameSite = host != null && pageHost != null && isSameSiteHost(host, pageHost);
-                if (
-                    adBlockEnabled &&
-                    redirectLock &&
-                    !pageWhitelisted &&
-                    !isSameSite &&
-                    host != null &&
-                    (isHostInSet(host, redirectDomains) || isHostInSet(host, blockedDomains))
-                ) {
-                    emitShieldBlocked(tabId, "redirect", urlStr);
-                    return true;
-                }
-
-                // Keep standard http/https navigation inside Orvix's native WebView
-                return false;
+                return true;
             }
 
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
                 super.onPageStarted(view, url, favicon);
+                if (url == null || url.isEmpty() || "about:blank".equalsIgnoreCase(url)) {
+                    return;
+                }
                 recordTabUrl(tabId, url);
                 JSObject payload = new JSObject();
                 payload.put("tabId", tabId);
-                payload.put("url", url != null ? url : "");
+                payload.put("url", url);
                 payload.put("canGoBack", view.canGoBack());
                 payload.put("canGoForward", view.canGoForward());
                 notifyListeners("pageStarted", payload);
             }
 
             @Override
+            public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
+                super.doUpdateVisitedHistory(view, url, isReload);
+                if (url == null || url.isEmpty() || "about:blank".equalsIgnoreCase(url)) {
+                    return;
+                }
+                recordTabUrl(tabId, url);
+                JSObject payload = new JSObject();
+                payload.put("tabId", tabId);
+                payload.put("url", url);
+                payload.put("canGoBack", view.canGoBack());
+                payload.put("canGoForward", view.canGoForward());
+                notifyListeners("urlUpdated", payload);
+            }
+
+            @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
+                if (url == null || url.isEmpty() || "about:blank".equalsIgnoreCase(url)) {
+                    return;
+                }
                 recordTabUrl(tabId, url);
                 injectActiveScripts(tabId, view);
                 JSObject payload = new JSObject();
                 payload.put("tabId", tabId);
-                payload.put("url", url != null ? url : "");
+                payload.put("url", url);
                 payload.put("title", view.getTitle() != null ? view.getTitle() : "");
                 payload.put("canGoBack", view.canGoBack());
                 payload.put("canGoForward", view.canGoForward());
@@ -400,6 +445,142 @@ public class OrvixWebViewPlugin extends Plugin {
         });
 
         webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onCreateWindow(
+                final WebView view,
+                boolean isDialog,
+                final boolean isUserGesture,
+                Message resultMsg
+            ) {
+                if (resultMsg == null || !(resultMsg.obj instanceof WebView.WebViewTransport)) {
+                    return false;
+                }
+
+                final String pageHost = tabCurrentHosts.get(tabId);
+                final String currentRefererUrl = tabCurrentUrls.get(tabId);
+                final boolean pageWhitelisted =
+                    pageHost != null && isHostInSet(pageHost, whitelistedDomains);
+
+                // Block unrequested background popups when AdBlocker is ON & site is not whitelisted
+                if (!isUserGesture && adBlockEnabled && blockPopups && !pageWhitelisted) {
+                    emitShieldBlocked(tabId, "redirect", "popup-window");
+                    return false;
+                }
+
+                // Capture target="_blank" / window.open() URL via a lightweight transport WebView
+                // and load legitimate URLs directly in the current tab so redirect chains never drop.
+                final WebView transportWebView = new WebView(getContext());
+                transportWebView.setWebViewClient(new WebViewClient() {
+                    private boolean handled = false;
+
+                    private void handlePopupTarget(String targetUrl) {
+                        if (handled) return;
+                        handled = true;
+
+                        try {
+                            if (targetUrl != null && !targetUrl.trim().isEmpty()) {
+                                String trimmed = targetUrl.trim();
+                                String lower = trimmed.toLowerCase(Locale.ROOT);
+                                if (lower.startsWith("blob:") || lower.startsWith("data:")) {
+                                    enqueueNativeDownload(
+                                        tabId,
+                                        trimmed,
+                                        activeUserAgent,
+                                        null,
+                                        null,
+                                        currentRefererUrl,
+                                        -1
+                                    );
+                                } else if (lower.startsWith("http://") || lower.startsWith("https://")) {
+                                    Uri parsed = Uri.parse(trimmed);
+                                    String targetHost = parsed.getHost();
+                                    boolean sameSite =
+                                        targetHost != null &&
+                                        pageHost != null &&
+                                        isSameSiteHost(targetHost, pageHost);
+                                    boolean knownAdOrScam =
+                                        targetHost != null &&
+                                        !sameSite &&
+                                        (isHostInSet(targetHost, blockedDomains) ||
+                                            isHostInSet(targetHost, redirectDomains));
+
+                                    if (adBlockEnabled && !pageWhitelisted && knownAdOrScam) {
+                                        emitShieldBlocked(tabId, "redirect", trimmed);
+                                    } else {
+                                        if (currentRefererUrl != null && !currentRefererUrl.isEmpty()) {
+                                            Map<String, String> headers = new HashMap<>();
+                                            headers.put("Referer", currentRefererUrl);
+                                            view.loadUrl(trimmed, headers);
+                                        } else {
+                                            view.loadUrl(trimmed);
+                                        }
+                                    }
+                                } else {
+                                    try {
+                                        Intent intent = lower.startsWith("intent:")
+                                            ? Intent.parseUri(trimmed, Intent.URI_INTENT_SCHEME)
+                                            : new Intent(Intent.ACTION_VIEW, Uri.parse(trimmed));
+                                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                                        getContext().startActivity(intent);
+                                    } catch (Exception ignored) {
+                                        // Ignore unsupported scheme
+                                    }
+                                }
+                            }
+                        } finally {
+                            transportWebView.stopLoading();
+                            transportWebView.destroy();
+                        }
+                    }
+
+                    @Override
+                    public boolean shouldOverrideUrlLoading(
+                        WebView tempView,
+                        WebResourceRequest request
+                    ) {
+                        if (request != null && request.getUrl() != null) {
+                            handlePopupTarget(request.getUrl().toString());
+                        }
+                        return true;
+                    }
+
+                    @Override
+                    public void onPageStarted(WebView tempView, String url, Bitmap favicon) {
+                        if (url != null && !url.isEmpty() && !"about:blank".equalsIgnoreCase(url)) {
+                            handlePopupTarget(url);
+                        }
+                    }
+                });
+
+                transportWebView.setDownloadListener(new DownloadListener() {
+                    @Override
+                    public void onDownloadStart(
+                        String url,
+                        String userAgent,
+                        String contentDisposition,
+                        String mimetype,
+                        long contentLength
+                    ) {
+                        enqueueNativeDownload(
+                            tabId,
+                            url,
+                            userAgent,
+                            contentDisposition,
+                            mimetype,
+                            currentRefererUrl,
+                            contentLength
+                        );
+                        transportWebView.stopLoading();
+                        transportWebView.destroy();
+                    }
+                });
+
+                WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
+                transport.setWebView(transportWebView);
+                resultMsg.sendToTarget();
+                return true;
+            }
+
             @Override
             public void onReceivedTitle(WebView view, String title) {
                 super.onReceivedTitle(view, title);
@@ -499,7 +680,107 @@ public class OrvixWebViewPlugin extends Plugin {
             }
         });
 
+        // Chrome-style long-press context menu for images, linked images, and links
+        webView.setLongClickable(true);
+        webView.setOnLongClickListener(v -> {
+            WebView.HitTestResult hit = webView.getHitTestResult();
+            if (hit == null) return false;
+            final int type = hit.getType();
+            final String extra = hit.getExtra();
+            final String pageUrl = webView.getUrl() != null
+                ? webView.getUrl()
+                : tabCurrentUrls.get(tabId);
+
+            if (type == WebView.HitTestResult.IMAGE_TYPE) {
+                if (extra == null || extra.trim().isEmpty()) return false;
+                v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                emitContextMenuEvent(tabId, "image", extra.trim(), "", "", pageUrl);
+                return true;
+            }
+
+            if (
+                type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE ||
+                type == WebView.HitTestResult.SRC_ANCHOR_TYPE
+            ) {
+                v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                final boolean isImageAnchor =
+                    (type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE);
+                Handler handler = new Handler(Looper.getMainLooper()) {
+                    @Override
+                    public void handleMessage(Message msg) {
+                        Bundle data = msg != null ? msg.getData() : null;
+                        String href = data != null ? data.getString("url", "") : "";
+                        String src = data != null ? data.getString("src", "") : "";
+                        String title = data != null ? data.getString("title", "") : "";
+
+                        if (isImageAnchor) {
+                            String resolvedImage = (src != null && !src.trim().isEmpty())
+                                ? src.trim()
+                                : (extra != null ? extra.trim() : "");
+                            String resolvedLink = href != null ? href.trim() : "";
+                            if (!resolvedImage.isEmpty()) {
+                                emitContextMenuEvent(
+                                    tabId,
+                                    "image",
+                                    resolvedImage,
+                                    resolvedLink,
+                                    title,
+                                    pageUrl
+                                );
+                            } else if (!resolvedLink.isEmpty()) {
+                                emitContextMenuEvent(
+                                    tabId,
+                                    "link",
+                                    "",
+                                    resolvedLink,
+                                    title,
+                                    pageUrl
+                                );
+                            }
+                        } else {
+                            String resolvedLink = (href != null && !href.trim().isEmpty())
+                                ? href.trim()
+                                : (extra != null ? extra.trim() : "");
+                            if (!resolvedLink.isEmpty()) {
+                                emitContextMenuEvent(
+                                    tabId,
+                                    "link",
+                                    "",
+                                    resolvedLink,
+                                    title,
+                                    pageUrl
+                                );
+                            }
+                        }
+                    }
+                };
+                Message msg = handler.obtainMessage();
+                webView.requestFocusNodeHref(msg);
+                return true;
+            }
+
+            return false;
+        });
+
         return webView;
+    }
+
+    private void emitContextMenuEvent(
+        String tabId,
+        String kind,
+        String imageUrl,
+        String linkUrl,
+        String title,
+        String pageUrl
+    ) {
+        JSObject payload = new JSObject();
+        payload.put("tabId", tabId != null ? tabId : "");
+        payload.put("kind", kind != null ? kind : "link");
+        payload.put("imageUrl", imageUrl != null ? imageUrl : "");
+        payload.put("linkUrl", linkUrl != null ? linkUrl : "");
+        payload.put("title", title != null ? title : "");
+        payload.put("pageUrl", pageUrl != null ? pageUrl : "");
+        notifyListeners("contextMenu", payload);
     }
 
     /**
@@ -597,7 +878,7 @@ public class OrvixWebViewPlugin extends Plugin {
             ? userAgent.trim()
             : activeUserAgent;
 
-        // Collect session cookies for both the download host and the referring page host (G-Direct / Fast-DL)
+        // Collect session cookies for both the download host and the referring page host (G-Direct / Fast-DL / NexDrive)
         CookieManager cookieManager = CookieManager.getInstance();
         String cookies = cookieManager.getCookie(trimmedUrl);
         if ((cookies == null || cookies.isEmpty()) && refererUrl != null && !refererUrl.isEmpty()) {
@@ -658,7 +939,7 @@ public class OrvixWebViewPlugin extends Plugin {
             );
             if (dm != null) {
                 dm.enqueue(dmRequest);
-                showNativeToast("Downloading " + filename);
+                showNativeToast("Downloading " + filename + "...");
                 emitDownloadEvent(tabId, trimmedUrl, filename, resolvedMime, contentLength, true);
                 return;
             }
@@ -984,6 +1265,7 @@ public class OrvixWebViewPlugin extends Plugin {
         final float width = call.getFloat("width", lastWidth);
         final float height = call.getFloat("height", lastHeight);
         final boolean visible = Boolean.TRUE.equals(call.getBoolean("visible", true));
+        final boolean shouldLoad = Boolean.TRUE.equals(call.getBoolean("shouldLoad", false));
         final boolean forceReload = Boolean.TRUE.equals(call.getBoolean("forceReload", false));
         final String ua = call.getString("userAgent", activeUserAgent);
         final String referer = call.getString("referer", customReferer);
@@ -993,9 +1275,6 @@ public class OrvixWebViewPlugin extends Plugin {
         }
         if (referer != null) {
             customReferer = referer;
-        }
-        if (url != null && !url.isEmpty()) {
-            recordTabUrl(tabId, url);
         }
 
         getActivity().runOnUiThread(() -> {
@@ -1007,7 +1286,8 @@ public class OrvixWebViewPlugin extends Plugin {
             applyBoundsOnUiThread(x, y, width, height);
 
             WebView wv = tabWebViews.get(tabId);
-            if (wv == null) {
+            boolean isNewWebView = (wv == null);
+            if (isNewWebView) {
                 wv = createTabWebViewOnUiThread(tabId, isIncognito);
                 tabWebViews.put(tabId, wv);
                 if (isIncognito) {
@@ -1025,9 +1305,11 @@ public class OrvixWebViewPlugin extends Plugin {
             isContainerVisible = visible;
             hostContainer.setVisibility(visible ? View.VISIBLE : View.GONE);
 
-            String currentUrl = wv.getUrl();
-            boolean needsLoad = forceReload || currentUrl == null || !currentUrl.equals(url);
+            // Strictly load ONLY for newly created WebViews or explicit UI navigations/reloads —
+            // NEVER re-call loadUrl() during live HTTP 301/302 redirect chains!
+            boolean needsLoad = isNewWebView || forceReload || shouldLoad;
             if (url != null && !url.isEmpty() && needsLoad) {
+                recordTabUrl(tabId, url);
                 if (customReferer != null && !customReferer.isEmpty()) {
                     Map<String, String> headers = new HashMap<>();
                     headers.put("Referer", customReferer);
@@ -1262,11 +1544,10 @@ public class OrvixWebViewPlugin extends Plugin {
             for (Map.Entry<String, WebView> entry : tabWebViews.entrySet()) {
                 String tid = entry.getKey();
                 WebView wv = entry.getValue();
-                String host = tabCurrentHosts.get(tid);
-                boolean isSiteWhitelisted = host != null && isHostInSet(host, whitelistedDomains);
-                wv.getSettings().setJavaScriptCanOpenWindowsAutomatically(
-                    !blockPopups || isSiteWhitelisted
-                );
+                // Keep multi-window routing active so WebChromeClient.onCreateWindow cleanly
+                // gates background ad popups while loading user-tapped target="_blank" links
+                wv.getSettings().setSupportMultipleWindows(true);
+                wv.getSettings().setJavaScriptCanOpenWindowsAutomatically(true);
                 injectActiveScripts(tid, wv);
             }
             call.resolve();
@@ -1379,9 +1660,73 @@ public class OrvixWebViewPlugin extends Plugin {
         call.resolve();
     }
 
+    @PluginMethod
+    public void consumePendingExternalUrl(PluginCall call) {
+        String url = pendingExternalUrl;
+        pendingExternalUrl = null;
+        JSObject result = new JSObject();
+        result.put("url", url != null ? url : "");
+        call.resolve(result);
+    }
+
+    @PluginMethod
+    public void shareContent(PluginCall call) {
+        final String url = call.getString("url", "");
+        final String title = call.getString("title", "Orvix Browser");
+        if (url == null || url.trim().isEmpty()) {
+            call.resolve();
+            return;
+        }
+        getActivity().runOnUiThread(() -> {
+            try {
+                Intent sendIntent = new Intent(Intent.ACTION_SEND);
+                sendIntent.setType("text/plain");
+                if (title != null && !title.trim().isEmpty()) {
+                    sendIntent.putExtra(Intent.EXTRA_SUBJECT, title.trim());
+                }
+                sendIntent.putExtra(Intent.EXTRA_TEXT, url.trim());
+                Intent chooser = Intent.createChooser(
+                    sendIntent,
+                    (title != null && !title.trim().isEmpty()) ? title.trim() : "Share"
+                );
+                chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(chooser);
+            } catch (Exception ignored) {
+                // Safe fallback
+            }
+            call.resolve();
+        });
+    }
+
+    @PluginMethod
+    public void copyToClipboard(PluginCall call) {
+        final String text = call.getString("text", "");
+        if (text == null || text.isEmpty()) {
+            call.resolve();
+            return;
+        }
+        getActivity().runOnUiThread(() -> {
+            try {
+                ClipboardManager clipboard = (ClipboardManager) getContext().getSystemService(
+                    Context.CLIPBOARD_SERVICE
+                );
+                if (clipboard != null) {
+                    ClipData clip = ClipData.newPlainText("Orvix Browser", text);
+                    clipboard.setPrimaryClip(clip);
+                }
+            } catch (Exception ignored) {
+                // Safe fallback
+            }
+            call.resolve();
+        });
+    }
+
     @Override
     protected void handleOnDestroy() {
         super.handleOnDestroy();
+        if (activeInstance == this) {
+            activeInstance = null;
+        }
         ioExecutor.shutdownNow();
         if (getActivity() != null) {
             getActivity().runOnUiThread(() -> {

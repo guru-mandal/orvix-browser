@@ -287,7 +287,10 @@ export const DownloadsPage: React.FC<DownloadsPageProps> = ({
 
   return (
     <div
-      className={`relative flex-1 flex flex-col overflow-hidden transition-colors duration-200 ${
+      role="dialog"
+      aria-modal="true"
+      aria-label="Downloads"
+      className={`fixed inset-0 z-50 pt-safe flex flex-col overflow-hidden transition-colors duration-200 ${
         isIncognito
           ? 'bg-[#140E24] text-violet-50'
           : 'bg-[#F8FAFC] dark:bg-[#121516] text-slate-900 dark:text-[#E8EAED]'
@@ -740,7 +743,7 @@ export const DownloadsPage: React.FC<DownloadsPageProps> = ({
 
       {/* Download Settings Modal (Gear Icon ⚙) */}
       {settingsOpen && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+        <div className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center p-0 sm:p-4">
           <div
             onClick={() => setSettingsOpen(false)}
             className="absolute inset-0 bg-black/60 backdrop-blur-xs"

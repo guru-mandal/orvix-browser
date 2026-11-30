@@ -47,6 +47,10 @@ interface CapacitorWindow extends Window {
             eventName: 'pause',
             callback: () => void
           ): Promise<CapacitorListenerHandle> | CapacitorListenerHandle;
+          (
+            eventName: 'appUrlOpen',
+            callback: (event: { url: string }) => void
+          ): Promise<CapacitorListenerHandle> | CapacitorListenerHandle;
         };
         exitApp: () => Promise<void> | void;
       };
@@ -78,6 +82,7 @@ interface CapacitorWindow extends Window {
           width: number;
           height: number;
           visible: boolean;
+          shouldLoad?: boolean;
           forceReload?: boolean;
           userAgent?: string;
           referer?: string;
@@ -120,12 +125,18 @@ interface CapacitorWindow extends Window {
             | 'shieldBlocked'
             | 'pageStarted'
             | 'pageFinished'
+            | 'urlUpdated'
             | 'titleChanged'
-            | 'downloadRequested',
+            | 'downloadRequested'
+            | 'contextMenu'
+            | 'externalUrl',
           callback: (event: {
-            kind?: 'ad' | 'redirect';
+            kind?: 'ad' | 'redirect' | 'image' | 'link';
             tabId?: string;
             url?: string;
+            imageUrl?: string;
+            linkUrl?: string;
+            pageUrl?: string;
             title?: string;
             filename?: string;
             contentLength?: number;
@@ -159,6 +170,12 @@ interface CapacitorWindow extends Window {
           referer: string;
           origin: string;
         }) => Promise<void>;
+        consumePendingExternalUrl?: () => Promise<{ url?: string }>;
+        shareContent?: (options: {
+          url: string;
+          title?: string;
+        }) => Promise<void>;
+        copyToClipboard?: (options: { text: string }) => Promise<void>;
       };
     };
   };
@@ -212,6 +229,7 @@ export async function openNativeWebView(options: {
   isIncognito: boolean;
   bounds: NativeWebViewBounds;
   visible: boolean;
+  shouldLoad?: boolean;
   forceReload?: boolean;
   userAgent?: string;
   referer?: string;
@@ -229,6 +247,7 @@ export async function openNativeWebView(options: {
       width: options.bounds.width,
       height: options.bounds.height,
       visible: options.visible,
+      shouldLoad: options.shouldLoad,
       forceReload: options.forceReload,
       userAgent: options.userAgent,
       referer: options.referer,
@@ -351,6 +370,12 @@ export interface NativeWebViewEventHandlers {
     canGoBack: boolean;
     canGoForward: boolean;
   }) => void;
+  onUrlUpdated?: (evt: {
+    tabId: string;
+    url: string;
+    canGoBack: boolean;
+    canGoForward: boolean;
+  }) => void;
   onTitleChanged?: (evt: { tabId: string; title: string; url: string }) => void;
   onDownloadRequested?: (evt: {
     tabId: string;
@@ -358,6 +383,14 @@ export interface NativeWebViewEventHandlers {
     filename?: string;
     contentLength?: number;
     nativeHandled?: boolean;
+  }) => void;
+  onContextMenu?: (evt: {
+    tabId: string;
+    kind: 'image' | 'link';
+    imageUrl?: string;
+    linkUrl?: string;
+    title?: string;
+    pageUrl?: string;
   }) => void;
 }
 
@@ -421,6 +454,19 @@ export function registerNativeWebViewEvents(
         })
       );
     }
+    if (handlers.onUrlUpdated) {
+      attach(
+        plugin.addListener('urlUpdated', (evt) => {
+          if (removed) return;
+          handlers.onUrlUpdated?.({
+            tabId: evt.tabId || '',
+            url: evt.url || '',
+            canGoBack: Boolean(evt.canGoBack),
+            canGoForward: Boolean(evt.canGoForward),
+          });
+        })
+      );
+    }
     if (handlers.onTitleChanged) {
       attach(
         plugin.addListener('titleChanged', (evt) => {
@@ -450,8 +496,116 @@ export function registerNativeWebViewEvents(
         })
       );
     }
+    if (handlers.onContextMenu) {
+      attach(
+        plugin.addListener('contextMenu', (evt) => {
+          if (removed) return;
+          const kind = evt.kind === 'image' ? 'image' : 'link';
+          handlers.onContextMenu?.({
+            tabId: evt.tabId || '',
+            kind,
+            imageUrl: evt.imageUrl || undefined,
+            linkUrl: evt.linkUrl || undefined,
+            title: evt.title || undefined,
+            pageUrl: evt.pageUrl || undefined,
+          });
+        })
+      );
+    }
   } catch {
     // Safe fallback
+  }
+
+  return () => {
+    removed = true;
+    for (const handle of handles) {
+      void handle.remove();
+    }
+  };
+}
+
+/**
+ * Listens for incoming default-browser intents (`ACTION_VIEW` / `ACTION_WEB_SEARCH`)
+ * captured by Android `MainActivity.onCreate` / `onNewIntent` and `@capacitor/app`
+ * `appUrlOpen`, deduplicating rapid duplicate deliveries.
+ */
+export function registerExternalUrlIntentListener(
+  onIncomingUrl: (url: string) => void
+): () => void {
+  const win = window as CapacitorWindow;
+  let removed = false;
+  const handles: CapacitorListenerHandle[] = [];
+  let lastUrl = '';
+  let lastTimestamp = 0;
+
+  const deliver = (rawUrl?: string) => {
+    if (removed || !rawUrl) return;
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return;
+    const now = Date.now();
+    if (trimmed === lastUrl && now - lastTimestamp < 1500) {
+      return;
+    }
+    lastUrl = trimmed;
+    lastTimestamp = now;
+    onIncomingUrl(trimmed);
+  };
+
+  const attach = (
+    maybePromise: Promise<CapacitorListenerHandle> | CapacitorListenerHandle
+  ) => {
+    if (
+      maybePromise &&
+      typeof (maybePromise as Promise<CapacitorListenerHandle>).then ===
+        'function'
+    ) {
+      void (maybePromise as Promise<CapacitorListenerHandle>).then((handle) => {
+        if (removed) {
+          void handle.remove();
+        } else {
+          handles.push(handle);
+        }
+      });
+    } else if (maybePromise) {
+      handles.push(maybePromise as CapacitorListenerHandle);
+    }
+  };
+
+  const webViewPlugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (webViewPlugin?.addListener) {
+    try {
+      attach(
+        webViewPlugin.addListener('externalUrl', (evt) => {
+          deliver(evt?.url);
+        })
+      );
+    } catch {
+      // Safe fallback
+    }
+  }
+
+  const appPlugin = win.Capacitor?.Plugins?.App;
+  if (appPlugin?.addListener) {
+    try {
+      attach(
+        appPlugin.addListener('appUrlOpen', (evt) => {
+          deliver(evt?.url);
+        })
+      );
+    } catch {
+      // Safe fallback
+    }
+  }
+
+  if (webViewPlugin?.consumePendingExternalUrl) {
+    void webViewPlugin
+      .consumePendingExternalUrl()
+      .then((res) => {
+        deliver(res?.url);
+      })
+      .catch(() => {
+        // Ignore
+      });
   }
 
   return () => {
@@ -677,11 +831,44 @@ export async function openInNativeBrowser(
   return false;
 }
 
+export async function copyTextNative(text: string): Promise<boolean> {
+  if (!text) return false;
+  const win = window as CapacitorWindow;
+  const webViewPlugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (webViewPlugin?.copyToClipboard) {
+    try {
+      await webViewPlugin.copyToClipboard({ text });
+      return true;
+    } catch {
+      // Fall through to Web Clipboard API
+    }
+  }
+
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 export async function shareUrlNative(
   url: string,
   title: string
 ): Promise<'shared' | 'copied' | 'failed'> {
   const win = window as CapacitorWindow;
+  if (win.Capacitor?.Plugins?.OrvixWebView?.shareContent) {
+    try {
+      await win.Capacitor.Plugins.OrvixWebView.shareContent({ title, url });
+      return 'shared';
+    } catch {
+      // Fall through
+    }
+  }
+
   if (win.Capacitor?.Plugins?.Share?.share) {
     try {
       await win.Capacitor.Plugins.Share.share({ title, url });
@@ -700,15 +887,8 @@ export async function shareUrlNative(
     }
   }
 
-  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(url);
-      return 'copied';
-    } catch {
-      return 'failed';
-    }
-  }
-  return 'failed';
+  const copied = await copyTextNative(url);
+  return copied ? 'copied' : 'failed';
 }
 
 export async function syncNativeUserAgent(

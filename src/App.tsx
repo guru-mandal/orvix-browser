@@ -16,7 +16,6 @@ import {
 } from './types/browser';
 import {
   DEFAULT_SHORTCUTS,
-  INTERNAL_DOWNLOADS_URL,
   TRANSLATE_LANGUAGES,
   USER_AGENT_PROFILES,
   categorizeExtension,
@@ -45,6 +44,7 @@ import {
   clearBrowserCookiesAndCache,
   closeAllNativeIncognitoTabs,
   closeNativeWebViewTab,
+  copyTextNative,
   exitNativeApp,
   hasNativeOrvixWebView,
   nativeWebViewGoBack,
@@ -53,6 +53,7 @@ import {
   nativeWebViewStop,
   openExternalAppIntent,
   registerAppLifecycleCleanup,
+  registerExternalUrlIntentListener,
   registerHardwareBackButton,
   registerNativeWebViewEvents,
   registerShieldEventListener,
@@ -84,6 +85,11 @@ import { SettingsAndShieldSheet } from './components/SettingsAndShieldSheet';
 import { AddShortcutModal } from './components/AddShortcutModal';
 import { AddToHomeScreenModal } from './components/AddToHomeScreenModal';
 import { VisualSearchModal } from './components/VisualSearchModal';
+import {
+  ContextMenuModal,
+  ContextMenuPayload,
+  ImagePreviewModal,
+} from './components/ContextMenuModal';
 import { Toast } from './components/Toast';
 
 interface BeforeInstallPromptEvent extends Event {
@@ -144,6 +150,12 @@ export default function App() {
   const [pinModal, setPinModal] = useState<PinModalState | null>(null);
   const [visualSearchOpen, setVisualSearchOpen] = useState(false);
   const [addToHomeOpen, setAddToHomeOpen] = useState(false);
+  const [downloadsOverlayOpen, setDownloadsOverlayOpen] = useState(false);
+  const [contextMenu, setContextMenu] = useState<ContextMenuPayload | null>(null);
+  const [previewImage, setPreviewImage] = useState<{
+    url: string;
+    title?: string;
+  } | null>(null);
   const [addressBarOverlayOpen, setAddressBarOverlayOpen] = useState(false);
   const [deferredInstallPrompt, setDeferredInstallPrompt] =
     useState<BeforeInstallPromptEvent | null>(null);
@@ -353,15 +365,26 @@ export default function App() {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (pinModal) setPinModal(null);
+        if (previewImage) setPreviewImage(null);
+        else if (contextMenu) setContextMenu(null);
+        else if (pinModal) setPinModal(null);
         else if (addToHomeOpen) setAddToHomeOpen(false);
         else if (visualSearchOpen) setVisualSearchOpen(false);
+        else if (downloadsOverlayOpen) setDownloadsOverlayOpen(false);
         else if (activeSheet) setActiveSheet(null);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [pinModal, addToHomeOpen, visualSearchOpen, activeSheet]);
+  }, [
+    previewImage,
+    contextMenu,
+    pinModal,
+    addToHomeOpen,
+    visualSearchOpen,
+    downloadsOverlayOpen,
+    activeSheet,
+  ]);
 
   // Tab Sleep / Memory Saver: suspend inactive background tabs after 5 minutes
   useEffect(() => {
@@ -674,31 +697,57 @@ export default function App() {
     [settings.downloadThreads, settings.customReferer, showToast]
   );
 
-  // Sync native Android WebView navigation, title, loading, and download events back to Orvix tabs
+  // Sync native Android WebView navigation, redirects, title, loading, and download events back to Orvix tabs
   useEffect(() => {
     return registerNativeWebViewEvents({
       onPageStarted: ({ tabId, url }) => {
         if (!tabId) return;
+        const cleanUrl = url && url !== 'about:blank' ? url : '';
         setTabs((prev) =>
-          prev.map((t) =>
-            t.id === tabId
-              ? {
-                  ...t,
-                  url: url || t.url,
-                  isLoading: true,
-                  pageBlockedCount: 0,
-                }
-              : t
-          )
+          prev.map((t) => {
+            if (t.id !== tabId) return t;
+            const nextUrl = cleanUrl || t.url;
+            const hostChanged =
+              Boolean(cleanUrl) &&
+              extractDomain(cleanUrl) !== extractDomain(t.url);
+            return {
+              ...t,
+              url: nextUrl,
+              title: hostChanged ? deriveTitleFromUrl(nextUrl) : t.title,
+              isLoading: true,
+              pageBlockedCount: hostChanged ? 0 : t.pageBlockedCount ?? 0,
+            };
+          })
+        );
+      },
+      onUrlUpdated: ({ tabId, url }) => {
+        if (!tabId || !url || url === 'about:blank') return;
+        setTabs((prev) =>
+          prev.map((t) => {
+            if (t.id !== tabId || t.url === url) return t;
+            const currentTop = t.historyStack[t.historyIndex];
+            const nextStack =
+              url !== currentTop
+                ? [...t.historyStack.slice(0, t.historyIndex + 1), url]
+                : t.historyStack;
+            return {
+              ...t,
+              url,
+              historyStack: nextStack,
+              historyIndex: nextStack.length - 1,
+            };
+          })
         );
       },
       onPageFinished: ({ tabId, url, title }) => {
         if (!tabId) return;
+        const cleanUrl = url && url !== 'about:blank' ? url : '';
         setTabs((prev) =>
           prev.map((t) => {
             if (t.id !== tabId) return t;
-            const nextUrl = url || t.url;
-            const nextTitle = title || (nextUrl ? deriveTitleFromUrl(nextUrl) : t.title);
+            const nextUrl = cleanUrl || t.url;
+            const nextTitle =
+              title || (nextUrl ? deriveTitleFromUrl(nextUrl) : t.title);
             const currentTop = t.historyStack[t.historyIndex];
             const nextStack =
               nextUrl && nextUrl !== currentTop
@@ -715,8 +764,12 @@ export default function App() {
           })
         );
         const matchingTab = tabsRef.current.find((t) => t.id === tabId);
-        if (url && matchingTab && !matchingTab.isIncognito) {
-          recordHistoryVisit(url, title || deriveTitleFromUrl(url), false);
+        if (cleanUrl && matchingTab && !matchingTab.isIncognito) {
+          recordHistoryVisit(
+            cleanUrl,
+            title || deriveTitleFromUrl(cleanUrl),
+            false
+          );
         }
       },
       onTitleChanged: ({ tabId, title }) => {
@@ -731,6 +784,24 @@ export default function App() {
             filename,
             totalBytes: contentLength,
             skipNativeTrigger: Boolean(nativeHandled),
+          });
+        }
+      },
+      onContextMenu: ({ kind, imageUrl, linkUrl, title, pageUrl }) => {
+        if (kind === 'image' && imageUrl) {
+          setContextMenu({
+            kind: 'image',
+            imageUrl,
+            linkUrl,
+            title,
+            pageUrl,
+          });
+        } else if (linkUrl) {
+          setContextMenu({
+            kind: 'link',
+            linkUrl,
+            title,
+            pageUrl,
           });
         }
       },
@@ -864,6 +935,13 @@ export default function App() {
       const resolvedUrl = resolveInputToUrl(rawInput, settings.searchEngine);
       if (!resolvedUrl) return;
 
+      // 0. Open internal Downloads URL (`orvix://downloads/`) as a full-screen standalone overlay
+      if (isDownloadsInternalUrl(resolvedUrl)) {
+        setActiveSheet(null);
+        setDownloadsOverlayOpen(true);
+        return;
+      }
+
       // 1. Smart External App & Deep-Link Interceptor (tg://, upi://, intent://, mailto:, tel:, whatsapp://)
       if (isExternalAppScheme(resolvedUrl)) {
         const appName = getExternalSchemeLabel(resolvedUrl);
@@ -961,7 +1039,17 @@ export default function App() {
   );
 
   const openUrlInTab = useCallback(
-    (rawUrl: string, openInNewTab = false) => {
+    (
+      rawUrl: string,
+      openInNewTab = false,
+      forceIncognito?: boolean,
+      skipDownloadIntercept = false
+    ) => {
+      if (isDownloadsInternalUrl(rawUrl)) {
+        setActiveSheet(null);
+        setDownloadsOverlayOpen(true);
+        return;
+      }
       if (!openInNewTab) {
         navigateActiveTab(rawUrl);
         return;
@@ -992,18 +1080,42 @@ export default function App() {
           return;
         }
       }
-      if (isDownloadableUrl(url)) {
+      if (!skipDownloadIntercept && isDownloadableUrl(url)) {
         startFileDownload(url);
         return;
       }
 
-      const nextTab = createTab(activeTab?.isIncognito ?? false, url);
-      setTabs((prev) => [...prev, nextTab]);
-      setActiveTabId(nextTab.id);
-      recordHistoryVisit(url, nextTab.title, nextTab.isIncognito);
-      if (!isInternalBrowserUrl(url) && !isDomainWhitelisted(url, settings.whitelistedDomains)) {
-        recordShieldHit(url, nextTab.id);
+      const targetIncognito =
+        typeof forceIncognito === 'boolean'
+          ? forceIncognito
+          : activeTab?.isIncognito ?? false;
+
+      const launchTab = () => {
+        const nextTab = createTab(targetIncognito, url);
+        setTabs((prev) => [...prev, nextTab]);
+        setActiveTabId(nextTab.id);
+        recordHistoryVisit(url, nextTab.title, nextTab.isIncognito);
+        if (
+          !isInternalBrowserUrl(url) &&
+          !isDomainWhitelisted(url, settings.whitelistedDomains)
+        ) {
+          recordShieldHit(url, nextTab.id);
+        }
+        if (targetIncognito) {
+          showToast('Opened in Incognito tab');
+        }
+      };
+
+      if (targetIncognito && !activeTab?.isIncognito) {
+        requirePinIfLocked(
+          'Unlock Incognito Mode',
+          'Enter your 4-digit PIN to open this link in an Incognito tab.',
+          launchTab
+        );
+        return;
       }
+
+      launchTab();
     },
     [
       activeTab?.isIncognito,
@@ -1015,9 +1127,28 @@ export default function App() {
       startFileDownload,
       recordHistoryVisit,
       recordShieldHit,
+      requirePinIfLocked,
       showToast,
     ]
   );
+
+  // Capture incoming Android system default-browser intents (ACTION_VIEW / ACTION_WEB_SEARCH)
+  useEffect(() => {
+    if (!hydrated) return;
+    return registerExternalUrlIntentListener((incoming) => {
+      const resolvedUrl = resolveInputToUrl(incoming, settings.searchEngine);
+      if (!resolvedUrl) return;
+      setDownloadsOverlayOpen(false);
+      setActiveSheet(null);
+      setContextMenu(null);
+      setPreviewImage(null);
+      if (isDownloadsInternalUrl(resolvedUrl)) {
+        setDownloadsOverlayOpen(true);
+        return;
+      }
+      openUrlInTab(resolvedUrl, true, false);
+    });
+  }, [hydrated, settings.searchEngine, openUrlInTab]);
 
   const handleSelectTab = useCallback(
     (id: string) => {
@@ -1235,9 +1366,51 @@ export default function App() {
     }
   }, [activeTab]);
 
+  const handleHome = useCallback(() => {
+    if (!activeTab || activeTab.url === '') return;
+    setTabs((prev) =>
+      prev.map((t) => {
+        if (t.id !== activeTab.id) return t;
+        const nextStack = [...t.historyStack.slice(0, t.historyIndex + 1), ''];
+        return {
+          ...t,
+          url: '',
+          title: 'New tab',
+          historyStack: nextStack,
+          historyIndex: nextStack.length - 1,
+          isLoading: false,
+          forceIframe: false,
+          pageBlockedCount: 0,
+        };
+      })
+    );
+  }, [activeTab]);
+
+  const isDownloadsOpen =
+    downloadsOverlayOpen || Boolean(activeTab && isDownloadsInternalUrl(activeTab.url));
+
+  const handleCloseDownloadsOverlay = useCallback(() => {
+    setDownloadsOverlayOpen(false);
+    if (activeTab && isDownloadsInternalUrl(activeTab.url)) {
+      if (tabs.length > 1 && !activeTab.isPinned) {
+        handleCloseTab(activeTab.id);
+      } else {
+        handleHome();
+      }
+    }
+  }, [activeTab, tabs.length, handleCloseTab, handleHome]);
+
   // Android Capacitor Hardware Back Button Listener (@capacitor/app backButton)
   useEffect(() => {
     const unregister = registerHardwareBackButton(() => {
+      if (previewImage) {
+        setPreviewImage(null);
+        return;
+      }
+      if (contextMenu) {
+        setContextMenu(null);
+        return;
+      }
       if (pinModal) {
         setPinModal(null);
         return;
@@ -1248,6 +1421,10 @@ export default function App() {
       }
       if (visualSearchOpen) {
         setVisualSearchOpen(false);
+        return;
+      }
+      if (isDownloadsOpen) {
+        handleCloseDownloadsOverlay();
         return;
       }
       if (activeSheet) {
@@ -1306,9 +1483,13 @@ export default function App() {
 
     return unregister;
   }, [
+    previewImage,
+    contextMenu,
     pinModal,
     addToHomeOpen,
     visualSearchOpen,
+    isDownloadsOpen,
+    handleCloseDownloadsOverlay,
     activeSheet,
     activeTab,
     settings.closeTabOnBack,
@@ -1318,26 +1499,6 @@ export default function App() {
     wipeAllIncognitoSessions,
     showToast,
   ]);
-
-  const handleHome = useCallback(() => {
-    if (!activeTab || activeTab.url === '') return;
-    setTabs((prev) =>
-      prev.map((t) => {
-        if (t.id !== activeTab.id) return t;
-        const nextStack = [...t.historyStack.slice(0, t.historyIndex + 1), ''];
-        return {
-          ...t,
-          url: '',
-          title: 'New tab',
-          historyStack: nextStack,
-          historyIndex: nextStack.length - 1,
-          isLoading: false,
-          forceIframe: false,
-          pageBlockedCount: 0,
-        };
-      })
-    );
-  }, [activeTab]);
 
   const handleNewTab = useCallback(
     (incognito: boolean) => {
@@ -1413,22 +1574,9 @@ export default function App() {
   );
 
   const handleOpenDownloadsTab = useCallback(() => {
-    const existing = tabs.find(
-      (t) =>
-        isDownloadsInternalUrl(t.url) &&
-        t.isIncognito === (activeTab?.isIncognito ?? false)
-    );
-    if (existing) {
-      handleSelectTab(existing.id);
-      return;
-    }
-    const downloadsTab = createTab(
-      activeTab?.isIncognito ?? false,
-      INTERNAL_DOWNLOADS_URL
-    );
-    setTabs((prev) => [...prev, downloadsTab]);
-    setActiveTabId(downloadsTab.id);
-  }, [tabs, activeTab?.isIncognito, handleSelectTab]);
+    setActiveSheet(null);
+    setDownloadsOverlayOpen(true);
+  }, []);
 
   const handleOpenSheet = useCallback(
     (sheet: ActiveSheet) => {
@@ -1547,18 +1695,46 @@ export default function App() {
         dismissedClipboardUrlRef.current = null;
         setClipboardUrl(validUrl);
       }
-      if (navigator.clipboard?.writeText) {
-        void navigator.clipboard
-          .writeText(text)
-          .then(() => {
-            showToast(label);
-          })
-          .catch(() => {
-            showToast(label);
-          });
-      } else {
+      void copyTextNative(text).then(() => {
         showToast(label);
+      });
+    },
+    [showToast]
+  );
+
+  const handleCopyImage = useCallback(
+    (imageUrl: string) => {
+      if (!imageUrl) return;
+      const copyFallback = () => {
+        void copyTextNative(imageUrl).then(() => {
+          showToast('Copied');
+        });
+      };
+
+      if (
+        typeof navigator !== 'undefined' &&
+        navigator.clipboard?.write &&
+        typeof ClipboardItem !== 'undefined' &&
+        !hasNativeOrvixWebView()
+      ) {
+        void fetch(imageUrl)
+          .then((res) => (res.ok ? res.blob() : Promise.reject()))
+          .then((blob) => {
+            if (!blob.type.startsWith('image/')) {
+              return Promise.reject();
+            }
+            return navigator.clipboard.write([
+              new ClipboardItem({ [blob.type]: blob }),
+            ]);
+          })
+          .then(() => {
+            showToast('Copied');
+          })
+          .catch(copyFallback);
+        return;
       }
+
+      copyFallback();
     },
     [showToast]
   );
@@ -1568,23 +1744,29 @@ export default function App() {
     handleCopyText(activeTab.url, 'Link copied');
   }, [activeTab?.url, handleCopyText]);
 
-  const handleShareUrl = useCallback(() => {
-    if (!activeTab?.url) return;
-    void shareUrlNative(activeTab.url, activeTab.title || 'Orvix Browser').then(
-      (result) => {
+  const handleShareCustomUrl = useCallback(
+    (targetUrl: string, title: string) => {
+      if (!targetUrl) return;
+      void shareUrlNative(targetUrl, title || 'Orvix Browser').then((result) => {
         if (result === 'copied') {
-          const validUrl = extractValidClipboardUrl(activeTab.url);
+          const validUrl = extractValidClipboardUrl(targetUrl);
           if (validUrl) {
             dismissedClipboardUrlRef.current = null;
             setClipboardUrl(validUrl);
           }
           showToast('Link copied');
         } else if (result === 'shared') {
-          showToast('Shared link');
+          showToast('Shared');
         }
-      }
-    );
-  }, [activeTab, showToast]);
+      });
+    },
+    [showToast]
+  );
+
+  const handleShareUrl = useCallback(() => {
+    if (!activeTab?.url) return;
+    handleShareCustomUrl(activeTab.url, activeTab.title || 'Orvix Browser');
+  }, [activeTab, handleShareCustomUrl]);
 
   const pinSiteToShortcuts = useCallback(
     (rawTitle: string) => {
@@ -1878,50 +2060,14 @@ export default function App() {
         />
       )}
 
-      {/* Full-Height Primary Viewport: Clean #121516 New Tab Canvas, Internal Downloads Tab, OR Embedded Web Page */}
-      {activeTab && activeTab.url === '' ? (
+      {/* Full-Height Primary Viewport: Clean #121516 New Tab Canvas OR Embedded Web Page */}
+      {activeTab && (activeTab.url === '' || isDownloadsInternalUrl(activeTab.url)) ? (
         <HomePage
           isIncognito={activeTab.isIncognito}
           showSpeedDial={settings.showSpeedDialOnNewTab}
           shortcuts={shortcuts}
           onNavigate={navigateActiveTab}
           onOpenAddShortcut={() => setActiveSheet('add-shortcut')}
-        />
-      ) : activeTab && isDownloadsInternalUrl(activeTab.url) ? (
-        <DownloadsPage
-          downloads={downloads}
-          settings={settings}
-          isIncognito={activeTab.isIncognito}
-          onUpdateSettings={updateSettings}
-          onStartDirectDownload={startFileDownload}
-          onPauseDownload={handlePauseDownload}
-          onResumeDownload={handleResumeDownload}
-          onCancelDownload={handleCancelDownload}
-          onRetryDownload={handleRetryDownload}
-          onRefreshExpiredLink={handleRefreshExpiredLink}
-          onShareDownload={(item) => {
-            void shareUrlNative(item.url, item.filename).then((result) => {
-              if (result === 'copied') showToast('Download link copied');
-              else if (result === 'shared') showToast('Shared file link');
-            });
-          }}
-          onCopyLink={(linkUrl) =>
-            handleCopyText(linkUrl, 'Download link copied')
-          }
-          onDeleteDownload={(id) =>
-            setDownloads((prev) => prev.filter((d) => d.id !== id))
-          }
-          onClearDownloads={() => {
-            setDownloads([]);
-            showToast('Downloads cleared');
-          }}
-          onClosePage={() => {
-            if (tabs.length > 1 && !activeTab.isPinned) {
-              handleCloseTab(activeTab.id);
-            } else {
-              handleHome();
-            }
-          }}
         />
       ) : activeTab ? (
         <WebViewport
@@ -1931,6 +2077,9 @@ export default function App() {
           isIncognito={activeTab.isIncognito}
           overlayHidden={Boolean(
             activeSheet ||
+              isDownloadsOpen ||
+              contextMenu ||
+              previewImage ||
               visualSearchOpen ||
               addToHomeOpen ||
               pinModal ||
@@ -1978,6 +2127,7 @@ export default function App() {
             handleRefreshOrStop();
             showToast('Refreshing page...');
           }}
+          onContextMenuRequest={(payload) => setContextMenu(payload)}
         />
       ) : null}
 
@@ -2138,6 +2288,78 @@ export default function App() {
             expectedPin={settings.pinCode}
             onSuccess={pinModal.onSuccess}
             onCancel={() => setPinModal(null)}
+          />
+        )}
+
+        {/* Full-Screen Standalone Downloads Overlay (covers Tab Strip & URL Bar) */}
+        {isDownloadsOpen && activeTab && (
+          <DownloadsPage
+            downloads={downloads}
+            settings={settings}
+            isIncognito={activeTab.isIncognito}
+            onUpdateSettings={updateSettings}
+            onStartDirectDownload={startFileDownload}
+            onPauseDownload={handlePauseDownload}
+            onResumeDownload={handleResumeDownload}
+            onCancelDownload={handleCancelDownload}
+            onRetryDownload={handleRetryDownload}
+            onRefreshExpiredLink={handleRefreshExpiredLink}
+            onShareDownload={(item) => {
+              void shareUrlNative(item.url, item.filename).then((result) => {
+                if (result === 'copied') showToast('Download link copied');
+                else if (result === 'shared') showToast('Shared file link');
+              });
+            }}
+            onCopyLink={(linkUrl) =>
+              handleCopyText(linkUrl, 'Download link copied')
+            }
+            onDeleteDownload={(id) =>
+              setDownloads((prev) => prev.filter((d) => d.id !== id))
+            }
+            onClearDownloads={() => {
+              setDownloads([]);
+              showToast('Downloads cleared');
+            }}
+            onClosePage={handleCloseDownloadsOverlay}
+          />
+        )}
+
+        {/* Chrome-Style Long-Press Context Menu for Images & Links */}
+        {contextMenu && activeTab && (
+          <ContextMenuModal
+            payload={contextMenu}
+            isIncognito={activeTab.isIncognito}
+            onClose={() => setContextMenu(null)}
+            onOpenInNewTab={(targetUrl) =>
+              openUrlInTab(targetUrl, true, undefined, true)
+            }
+            onOpenInIncognitoTab={(targetUrl) =>
+              openUrlInTab(targetUrl, true, true, true)
+            }
+            onPreviewImage={(imageUrl, title) =>
+              setPreviewImage({ url: imageUrl, title })
+            }
+            onCopyImage={handleCopyImage}
+            onCopyLink={(linkUrl) => handleCopyText(linkUrl, 'Link copied')}
+            onDownloadUrl={(targetUrl, referer) =>
+              startFileDownload(targetUrl, false, { referer })
+            }
+            onShareUrl={handleShareCustomUrl}
+          />
+        )}
+
+        {/* Full-Screen Image Preview Lightbox */}
+        {previewImage && (
+          <ImagePreviewModal
+            imageUrl={previewImage.url}
+            title={previewImage.title}
+            onClose={() => setPreviewImage(null)}
+            onOpenInNewTab={(targetUrl) =>
+              openUrlInTab(targetUrl, true, undefined, true)
+            }
+            onCopyImage={handleCopyImage}
+            onDownloadImage={(targetUrl) => startFileDownload(targetUrl, false)}
+            onShareImage={handleShareCustomUrl}
           />
         )}
 

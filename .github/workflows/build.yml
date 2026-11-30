@@ -46,7 +46,7 @@ jobs:
           cp android-native/MainActivity.java android/app/src/main/java/com/mandal/orvix/MainActivity.java
           npx cap sync android
 
-      - name: Configure AndroidManifest.xml permissions and cleartext traffic
+      - name: Configure AndroidManifest.xml permissions, default browser intent filters, and cleartext traffic
         run: |
           node -e '
             const fs = require("fs");
@@ -82,8 +82,75 @@ jobs:
               );
             }
 
+            // Configure .MainActivity with android:exported="true", android:launchMode="singleTask",
+            // and default browser VIEW (http/https) + WEB_SEARCH intent filters
+            const activityRegex = /(<activity\b[^>]*android:name="[^"]*MainActivity"[^>]*>)([\s\S]*?)(<\/activity>)/;
+            const match = xml.match(activityRegex);
+            if (match) {
+              let openTag = match[1];
+              let body = match[2];
+              const closeTag = match[3];
+
+              if (/android:exported=/.test(openTag)) {
+                openTag = openTag.replace(/android:exported="[^"]*"/, "android:exported=\"true\"");
+              } else {
+                openTag = openTag.replace(/>$/, "\n            android:exported=\"true\">");
+              }
+
+              if (/android:launchMode=/.test(openTag)) {
+                openTag = openTag.replace(/android:launchMode="[^"]*"/, "android:launchMode=\"singleTask\"");
+              } else {
+                openTag = openTag.replace(/>$/, "\n            android:launchMode=\"singleTask\">");
+              }
+
+              if (
+                body.includes("android.intent.category.LAUNCHER") &&
+                !body.includes("android.intent.category.APP_BROWSER")
+              ) {
+                body = body.replace(
+                  /<category\s+android:name="android\.intent\.category\.LAUNCHER"\s*\/>/,
+                  `<category android:name="android.intent.category.LAUNCHER" />\n                <category android:name="android.intent.category.APP_BROWSER" />`
+                );
+              }
+
+              const viewIntentFilter = `
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+                <data android:mimeType="text/html" />
+                <data android:mimeType="text/plain" />
+                <data android:mimeType="application/xhtml+xml" />
+            </intent-filter>`;
+
+              const webSearchIntentFilter = `
+            <intent-filter>
+                <action android:name="android.intent.action.WEB_SEARCH" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+            </intent-filter>`;
+
+              if (!body.includes("android.intent.action.VIEW") || !body.includes("android:scheme=\"https\"")) {
+                body += viewIntentFilter;
+              }
+              if (!body.includes("android.intent.action.WEB_SEARCH")) {
+                body += webSearchIntentFilter;
+              }
+
+              xml = xml.replace(activityRegex, `${openTag}${body}\n        ${closeTag}`);
+            }
+
             fs.writeFileSync(manifestPath, xml, "utf8");
-            console.log("Updated AndroidManifest.xml successfully.");
+            console.log("Updated AndroidManifest.xml with default browser intent filters and permissions.");
           '
 
       - name: Generate custom Android launcher icons

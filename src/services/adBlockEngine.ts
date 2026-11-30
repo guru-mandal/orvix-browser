@@ -716,7 +716,20 @@ export function buildShieldInjectionScript(
     return origXhrSend.apply(this, arguments);
   };
 
-  /* === 2. ANTI-REDIRECT & POPUP SHIELD (ALLOWS LEGITIMATE DOWNLOAD LINKS & BUTTONS) === */
+  function isExplicitAdOrScamHost(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return false;
+    var trimmed = rawUrl.trim();
+    if (/^(blob:|data:|javascript:|mailto:|tel:|#)/i.test(trimmed)) return false;
+    try {
+      var u = new URL(trimmed, location.href);
+      if (isSameSiteHostname(u.hostname)) return false;
+      if (hostInMap(u.hostname, REDIRECT_HOSTS)) return true;
+      if (hostInMap(u.hostname, BLOCKED_HOSTS)) return true;
+    } catch (e) {}
+    return false;
+  }
+
+  /* === 2. ANTI-REDIRECT & POPUP SHIELD (ALLOWS LEGITIMATE CROSS-DOMAIN DOWNLOAD REDIRECTS) === */
   var lastTrustedInteractionTime = 0;
 
   document.addEventListener('click', function(e) {
@@ -746,7 +759,7 @@ export function buildShieldInjectionScript(
     var anchor = el && el.closest ? el.closest('a[href]') : null;
     if (anchor) {
       var href = anchor.href || '';
-      if (isBlockedThirdPartyUrl(href) || isSuspiciousRedirect(href)) {
+      if (isExplicitAdOrScamHost(href)) {
         e.preventDefault();
         e.stopImmediatePropagation();
         notifyHost('redirect', href);
@@ -755,19 +768,24 @@ export function buildShieldInjectionScript(
     }
   }, true);
 
-  // Strictly block unwanted external popup tabs while permitting direct user-initiated file downloads
+  // Route user-initiated window.open() download/redirect triggers smoothly while blocking background ad popups
+  var origWindowOpen = window.open;
   window.open = function(url) {
-    var targetUrl = String(url || '');
-    var recentlyInteracted = Date.now() - lastTrustedInteractionTime < 3500;
+    var targetUrl = String(url || '').trim();
+    var recentlyInteracted = Date.now() - lastTrustedInteractionTime < 5000;
     if (
       recentlyInteracted &&
       targetUrl &&
-      !isBlockedThirdPartyUrl(targetUrl) &&
-      !isSuspiciousRedirect(targetUrl) &&
-      (DIRECT_FILE_RE.test(targetUrl) || /^(blob:|data:)/i.test(targetUrl))
+      !isExplicitAdOrScamHost(targetUrl)
     ) {
-      location.href = targetUrl;
-      return window;
+      try {
+        var opened = typeof origWindowOpen === 'function' ? origWindowOpen.apply(window, arguments) : null;
+        if (opened) return opened;
+      } catch (e) {}
+      try {
+        location.assign(targetUrl);
+        return window;
+      } catch (e2) {}
     }
     notifyHost('redirect', targetUrl || 'popup-blocked');
     return {
@@ -780,7 +798,7 @@ export function buildShieldInjectionScript(
     };
   };
 
-  // Block unrequested programmatic ad/pop-under anchor clicks while preserving blob/data/download buttons
+  // Block programmatic anchor clicks ONLY for explicit ad/scam domains; preserve cross-domain download links
   var origAnchorClick = HTMLAnchorElement.prototype.click;
   HTMLAnchorElement.prototype.click = function() {
     var href = this.href || '';
@@ -789,18 +807,9 @@ export function buildShieldInjectionScript(
     if (isBlobOrData || isExplicitDownload) {
       return origAnchorClick.apply(this, arguments);
     }
-    if (isBlockedThirdPartyUrl(href) || isSuspiciousRedirect(href)) {
+    if (isExplicitAdOrScamHost(href)) {
       notifyHost('redirect', href);
       return;
-    }
-    var recentlyInteracted = Date.now() - lastTrustedInteractionTime < 3500;
-    if (!recentlyInteracted && this.target === '_blank') {
-      var targetHost = '';
-      try { targetHost = new URL(href, location.href).hostname; } catch (e) {}
-      if (targetHost && !isSameSiteHostname(targetHost)) {
-        notifyHost('redirect', href);
-        return;
-      }
     }
     return origAnchorClick.apply(this, arguments);
   };
@@ -812,7 +821,7 @@ export function buildShieldInjectionScript(
       var match = content.match(/url\\s*=\\s*['"]?([^'"\\s;]+)/i);
       if (match && match[1]) {
         var redirectTarget = match[1];
-        if (isBlockedThirdPartyUrl(redirectTarget) || isSuspiciousRedirect(redirectTarget)) {
+        if (isExplicitAdOrScamHost(redirectTarget)) {
           metas[i].remove();
           notifyHost('redirect', redirectTarget);
         }

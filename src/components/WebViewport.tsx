@@ -33,6 +33,7 @@ import {
   isDomainWhitelisted,
 } from '../services/adBlockEngine';
 import { UserAgentProfile } from '../types/browser';
+import { ContextMenuPayload } from './ContextMenuModal';
 
 interface WebViewportProps {
   tabId: string;
@@ -63,6 +64,7 @@ interface WebViewportProps {
   onBack: () => void;
   onForward: () => void;
   onRefresh: () => void;
+  onContextMenuRequest?: (payload: ContextMenuPayload) => void;
 }
 
 type SwipeSide = 'left' | 'right';
@@ -138,12 +140,15 @@ export const WebViewport: React.FC<WebViewportProps> = ({
   onBack,
   onForward,
   onRefresh,
+  onContextMenuRequest,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const gestureRef = useRef<GestureSession | null>(null);
   const pullSessionRef = useRef<PullRefreshSession | null>(null);
-  const lastReloadKeyRef = useRef<number>(reloadKey);
+  const lastNavRef = useRef<{ tabId: string; reloadKey: number } | null>(null);
+  const latestUrlRef = useRef<string>(url);
+  latestUrlRef.current = url;
   const [containerWidth, setContainerWidth] = useState<number>(390);
   const [containerHeight, setContainerHeight] = useState<number>(640);
   const [activeSwipe, setActiveSwipe] = useState<ActiveSwipeState | null>(null);
@@ -196,31 +201,39 @@ export const WebViewport: React.FC<WebViewportProps> = ({
     };
   }, [useEmbeddedNativeWebView, measureViewportBounds]);
 
-  // Mount & navigate native Android WebView directly below the Orvix top bar (no iframe!)
+  // Mount & navigate native Android WebView directly below the Orvix top bar (no iframe!).
+  // IMPORTANT: Do NOT depend on `url` here — native redirects update `url` via onPageStarted /
+  // doUpdateVisitedHistory / onPageFinished, and calling openNativeWebView back on every `url`
+  // change would abort active HTTP 301/302 redirect chains and reset the URL bar.
   useEffect(() => {
     if (!isNative) return;
-    const forceReload = reloadKey !== lastReloadKeyRef.current;
-    lastReloadKeyRef.current = reloadKey;
+    const prev = lastNavRef.current;
+    const isSameTab = prev?.tabId === tabId;
+    const shouldLoad = !prev || (isSameTab && prev.reloadKey !== reloadKey);
+    const forceReload = Boolean(isSameTab && prev && prev.reloadKey !== reloadKey);
+    lastNavRef.current = { tabId, reloadKey };
 
+    const targetUrl = latestUrlRef.current;
     if (useEmbeddedNativeWebView) {
       const bounds = measureViewportBounds();
       void openNativeWebView({
         tabId,
-        url,
+        url: targetUrl,
         isIncognito,
         bounds,
         visible: !overlayHidden,
+        shouldLoad,
         forceReload,
         userAgent: activeUaString,
         referer: customReferer,
       });
-    } else {
+    } else if (shouldLoad && targetUrl) {
       // Fallback when running in Capacitor without the custom Java plugin: use @capacitor/browser
-      void openInNativeBrowser(url, isIncognito ? '#221A3B' : '#1e2124');
+      void openInNativeBrowser(targetUrl, isIncognito ? '#221A3B' : '#1e2124');
       onLoadEnd();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isNative, useEmbeddedNativeWebView, tabId, url, reloadKey, isIncognito, activeUaString, customReferer]);
+  }, [isNative, useEmbeddedNativeWebView, tabId, reloadKey, isIncognito, activeUaString, customReferer]);
 
   // Hide native Android WebView whenever any Orvix overlay/menu/focus panel opens
   useEffect(() => {
@@ -247,13 +260,7 @@ export const WebViewport: React.FC<WebViewportProps> = ({
     setPullReady(false);
 
     if (isNative) {
-      if (useEmbeddedNativeWebView) {
-        onLoadStart();
-        const fallbackTimer = window.setTimeout(() => {
-          onLoadEnd();
-        }, 6000);
-        return () => window.clearTimeout(fallbackTimer);
-      }
+      // Native WebView drives loading state strictly via onPageStarted / onPageFinished
       return;
     }
 
@@ -539,29 +546,154 @@ export const WebViewport: React.FC<WebViewportProps> = ({
     ? 'allow-scripts allow-same-origin allow-forms allow-presentation'
     : 'allow-scripts allow-same-origin allow-forms allow-popups allow-presentation';
 
+  const resolveContextTarget = useCallback(
+    (target: EventTarget | null, pageUrl: string): ContextMenuPayload | null => {
+      if (!(target instanceof Element)) return null;
+      const img = target.closest('img') as HTMLImageElement | null;
+      const anchor = target.closest('a[href]') as HTMLAnchorElement | null;
+
+      const imageSrc = img?.currentSrc || img?.src || '';
+      const anchorHref = anchor?.href || '';
+
+      if (imageSrc) {
+        return {
+          kind: 'image',
+          imageUrl: imageSrc,
+          linkUrl: anchorHref || undefined,
+          title:
+            img?.alt?.trim() ||
+            img?.title?.trim() ||
+            anchor?.textContent?.trim() ||
+            undefined,
+          pageUrl,
+        };
+      }
+
+      if (anchorHref && !anchorHref.startsWith('javascript:')) {
+        return {
+          kind: 'link',
+          linkUrl: anchorHref,
+          title:
+            anchor?.title?.trim() ||
+            anchor?.textContent?.trim().slice(0, 80) ||
+            undefined,
+          pageUrl,
+        };
+      }
+
+      return null;
+    },
+    []
+  );
+
+  const handleDomContextMenu = useCallback(
+    (e: React.MouseEvent<HTMLElement>) => {
+      if (!onContextMenuRequest) return;
+      const payload = resolveContextTarget(e.target, url);
+      if (payload) {
+        e.preventDefault();
+        onContextMenuRequest(payload);
+      }
+    },
+    [onContextMenuRequest, resolveContextTarget, url]
+  );
+
   const injectShieldIntoAccessibleFrame = useCallback(() => {
-    if (!adBlockEnabled || isCurrentWhitelisted) return;
     const frame = iframeRef.current;
     if (!frame) return;
     try {
       const doc = frame.contentDocument;
       if (!doc) return;
-      if (!doc.getElementById('orvix-shield-css')) {
-        const style = doc.createElement('style');
-        style.id = 'orvix-shield-css';
-        style.textContent = COSMETIC_ADBLOCK_CSS;
-        (doc.head || doc.documentElement)?.appendChild(style);
+
+      if (adBlockEnabled && !isCurrentWhitelisted) {
+        if (!doc.getElementById('orvix-shield-css')) {
+          const style = doc.createElement('style');
+          style.id = 'orvix-shield-css';
+          style.textContent = COSMETIC_ADBLOCK_CSS;
+          (doc.head || doc.documentElement)?.appendChild(style);
+        }
+        if (!doc.getElementById('orvix-shield-script')) {
+          const script = doc.createElement('script');
+          script.id = 'orvix-shield-script';
+          script.textContent = buildShieldInjectionScript([], whitelistedDomains);
+          (doc.head || doc.documentElement)?.appendChild(script);
+        }
       }
-      if (!doc.getElementById('orvix-shield-script')) {
-        const script = doc.createElement('script');
-        script.id = 'orvix-shield-script';
-        script.textContent = buildShieldInjectionScript([], whitelistedDomains);
-        (doc.head || doc.documentElement)?.appendChild(script);
+
+      // Attach web contextmenu & touch-and-hold long-press listeners inside accessible frames
+      const frameDocAny = doc as Document & { __orvixCtxBound?: boolean };
+      if (!frameDocAny.__orvixCtxBound && onContextMenuRequest) {
+        frameDocAny.__orvixCtxBound = true;
+        let holdTimer: number | null = null;
+        let startX = 0;
+        let startY = 0;
+
+        doc.addEventListener(
+          'contextmenu',
+          (ev: MouseEvent) => {
+            const payload = resolveContextTarget(ev.target, frame.contentWindow?.location?.href || url);
+            if (payload) {
+              ev.preventDefault();
+              onContextMenuRequest(payload);
+            }
+          },
+          true
+        );
+
+        doc.addEventListener(
+          'touchstart',
+          (ev: TouchEvent) => {
+            if (ev.touches.length !== 1) return;
+            const touch = ev.touches[0];
+            startX = touch.clientX;
+            startY = touch.clientY;
+            const payload = resolveContextTarget(ev.target, frame.contentWindow?.location?.href || url);
+            if (!payload) return;
+            if (holdTimer) window.clearTimeout(holdTimer);
+            holdTimer = window.setTimeout(() => {
+              holdTimer = null;
+              onContextMenuRequest(payload);
+            }, 520);
+          },
+          { passive: true, capture: true }
+        );
+
+        doc.addEventListener(
+          'touchmove',
+          (ev: TouchEvent) => {
+            if (!holdTimer || ev.touches.length !== 1) return;
+            const touch = ev.touches[0];
+            if (
+              Math.abs(touch.clientX - startX) > 12 ||
+              Math.abs(touch.clientY - startY) > 12
+            ) {
+              window.clearTimeout(holdTimer);
+              holdTimer = null;
+            }
+          },
+          { passive: true, capture: true }
+        );
+
+        const clearHold = () => {
+          if (holdTimer) {
+            window.clearTimeout(holdTimer);
+            holdTimer = null;
+          }
+        };
+        doc.addEventListener('touchend', clearHold, { passive: true, capture: true });
+        doc.addEventListener('touchcancel', clearHold, { passive: true, capture: true });
       }
     } catch {
       // Cross-origin frame: sandbox + native Capacitor WebView injection enforce full protection
     }
-  }, [adBlockEnabled, isCurrentWhitelisted, whitelistedDomains]);
+  }, [
+    adBlockEnabled,
+    isCurrentWhitelisted,
+    whitelistedDomains,
+    onContextMenuRequest,
+    resolveContextTarget,
+    url,
+  ]);
 
   const renderPullToRefreshLayer = () => (
     <>
@@ -805,6 +937,7 @@ export const WebViewport: React.FC<WebViewportProps> = ({
           cancelGesture();
           cancelPullRefresh();
         }}
+        onContextMenu={handleDomContextMenu}
         className={`relative flex-1 flex flex-col items-center justify-center p-5 sm:p-8 overflow-y-auto ${
           isIncognito
             ? 'bg-[#140E24] text-violet-50'
