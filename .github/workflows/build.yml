@@ -117,31 +117,35 @@ jobs:
                 );
               }
 
-              const viewIntentFilter = `
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="http" />
-                <data android:scheme="https" />
-            </intent-filter>
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="http" />
-                <data android:scheme="https" />
-                <data android:mimeType="text/html" />
-                <data android:mimeType="text/plain" />
-                <data android:mimeType="application/xhtml+xml" />
-            </intent-filter>`;
+              const viewIntentFilter = [
+                "",
+                "            <intent-filter>",
+                "                <action android:name=\"android.intent.action.VIEW\" />",
+                "                <category android:name=\"android.intent.category.DEFAULT\" />",
+                "                <category android:name=\"android.intent.category.BROWSABLE\" />",
+                "                <data android:scheme=\"http\" />",
+                "                <data android:scheme=\"https\" />",
+                "            </intent-filter>",
+                "            <intent-filter>",
+                "                <action android:name=\"android.intent.action.VIEW\" />",
+                "                <category android:name=\"android.intent.category.DEFAULT\" />",
+                "                <category android:name=\"android.intent.category.BROWSABLE\" />",
+                "                <data android:scheme=\"http\" />",
+                "                <data android:scheme=\"https\" />",
+                "                <data android:mimeType=\"text/html\" />",
+                "                <data android:mimeType=\"text/plain\" />",
+                "                <data android:mimeType=\"application/xhtml+xml\" />",
+                "            </intent-filter>"
+              ].join("\n");
 
-              const webSearchIntentFilter = `
-            <intent-filter>
-                <action android:name="android.intent.action.WEB_SEARCH" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-            </intent-filter>`;
+              const webSearchIntentFilter = [
+                "",
+                "            <intent-filter>",
+                "                <action android:name=\"android.intent.action.WEB_SEARCH\" />",
+                "                <category android:name=\"android.intent.category.DEFAULT\" />",
+                "                <category android:name=\"android.intent.category.BROWSABLE\" />",
+                "            </intent-filter>"
+              ].join("\n");
 
               if (!body.includes("android.intent.action.VIEW") || !body.includes("android:scheme=\"https\"")) {
                 body += viewIntentFilter;
@@ -155,24 +159,30 @@ jobs:
 
             // Ensure FileProvider is registered for clipboard image Bitmaps and downloaded file intents
             if (!xml.includes("androidx.core.content.FileProvider")) {
-              const providerBlock = `        <provider
-            android:name="androidx.core.content.FileProvider"
-            android:authorities="\${applicationId}.fileprovider"
-            android:exported="false"
-            android:grantUriPermissions="true">
-            <meta-data
-                android:name="android.support.FILE_PROVIDER_PATHS"
-                android:resource="@xml/file_paths" />
-        </provider>\n    </application>`;
+              const providerBlock = [
+                "        <provider",
+                "            android:name=\"androidx.core.content.FileProvider\"",
+                "            android:authorities=\"${applicationId}.fileprovider\"",
+                "            android:exported=\"false\"",
+                "            android:grantUriPermissions=\"true\">",
+                "            <meta-data",
+                "                android:name=\"android.support.FILE_PROVIDER_PATHS\"",
+                "                android:resource=\"@xml/file_paths\" />",
+                "        </provider>",
+                "    </application>"
+              ].join("\n");
               xml = xml.replace(/<\/application>/, providerBlock);
             }
 
             // Register OrvixDownloadService ForegroundService for Orvix-branded downloads
             if (!xml.includes("OrvixDownloadService")) {
-              const serviceBlock = `        <service
-            android:name=".OrvixDownloadService"
-            android:exported="false"
-            android:foregroundServiceType="dataSync" />\n    </application>`;
+              const serviceBlock = [
+                "        <service",
+                "            android:name=\".OrvixDownloadService\"",
+                "            android:exported=\"false\"",
+                "            android:foregroundServiceType=\"dataSync\" />",
+                "    </application>"
+              ].join("\n");
               xml = xml.replace(/<\/application>/, serviceBlock);
             }
 
@@ -181,15 +191,17 @@ jobs:
             // Ensure res/xml/file_paths.xml exposes cache-path (for Copy Image Bitmaps) and external Downloads
             const filePathsDir = "android/app/src/main/res/xml";
             fs.mkdirSync(filePathsDir, { recursive: true });
-            const filePathsXml = `<?xml version="1.0" encoding="utf-8"?>
-<paths xmlns:android="http://schemas.android.com/apk/res/android">
-    <cache-path name="orvix_cache" path="." />
-    <files-path name="orvix_files" path="." />
-    <external-path name="external_files" path="." />
-    <external-files-path name="my_files" path="." />
-    <external-cache-path name="external_cache" path="." />
-</paths>
-`;
+            const filePathsXml = [
+              "<?xml version=\"1.0\" encoding=\"utf-8\"?>",
+              "<paths xmlns:android=\"http://schemas.android.com/apk/res/android\">",
+              "    <cache-path name=\"orvix_cache\" path=\".\" />",
+              "    <files-path name=\"orvix_files\" path=\".\" />",
+              "    <external-path name=\"external_files\" path=\".\" />",
+              "    <external-files-path name=\"my_files\" path=\".\" />",
+              "    <external-cache-path name=\"external_cache\" path=\".\" />",
+              "</paths>",
+              ""
+            ].join("\n");
             fs.writeFileSync(`${filePathsDir}/file_paths.xml`, filePathsXml, "utf8");
             console.log("Updated AndroidManifest.xml with audio/default browser permissions, FileProvider, file_paths.xml, and OrvixDownloadService.");
           '
