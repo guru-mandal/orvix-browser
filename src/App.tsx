@@ -41,9 +41,11 @@ import {
   setStoredValue,
 } from './services/storage';
 import {
+  cancelNativeDownload,
   clearBrowserCookiesAndCache,
   closeAllNativeIncognitoTabs,
   closeNativeWebViewTab,
+  copyImageNative,
   copyTextNative,
   exitNativeApp,
   hasNativeOrvixWebView,
@@ -52,16 +54,20 @@ import {
   nativeWebViewReload,
   nativeWebViewStop,
   openExternalAppIntent,
+  openNativeDownloadedFile,
+  pauseNativeDownload,
   registerAppLifecycleCleanup,
   registerExternalUrlIntentListener,
   registerHardwareBackButton,
   registerNativeWebViewEvents,
   registerShieldEventListener,
+  resumeNativeDownload,
   savePageOfflineSnapshot,
   shareUrlNative,
   syncNativeAdBlock,
   syncNativeCustomHeaders,
   syncNativeForceDarkMode,
+  syncNativeOverlayState,
   syncNativeSitePermissions,
   syncNativeUserAgent,
   triggerFileDownload,
@@ -84,7 +90,6 @@ import { PinLockModal } from './components/PinLockModal';
 import { SettingsAndShieldSheet } from './components/SettingsAndShieldSheet';
 import { AddShortcutModal } from './components/AddShortcutModal';
 import { AddToHomeScreenModal } from './components/AddToHomeScreenModal';
-import { VisualSearchModal } from './components/VisualSearchModal';
 import {
   ContextMenuModal,
   ContextMenuPayload,
@@ -144,22 +149,25 @@ export default function App() {
   const [activeSheet, setActiveSheet] = useState<ActiveSheet>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  // Pro features state: Closed tabs stack, Clipboard Link Detector, PIN Lock, Visual Search, Add to Home Screen / PWA
+  // Pro features state: Closed tabs stack, Clipboard Link Detector, PIN Lock, Add to Home Screen / PWA
   const [closedTabs, setClosedTabs] = useState<ClosedTabEntry[]>([]);
   const [clipboardUrl, setClipboardUrl] = useState<string | null>(null);
   const [pinModal, setPinModal] = useState<PinModalState | null>(null);
-  const [visualSearchOpen, setVisualSearchOpen] = useState(false);
   const [addToHomeOpen, setAddToHomeOpen] = useState(false);
   const [downloadsOverlayOpen, setDownloadsOverlayOpen] = useState(false);
   const [contextMenu, setContextMenu] = useState<ContextMenuPayload | null>(null);
   const [previewImage, setPreviewImage] = useState<{
     url: string;
     title?: string;
+    referer?: string;
+    downloadItem?: DownloadItem;
   } | null>(null);
   const [addressBarOverlayOpen, setAddressBarOverlayOpen] = useState(false);
+  const [addressBarDismissSignal, setAddressBarDismissSignal] = useState(0);
   const [deferredInstallPrompt, setDeferredInstallPrompt] =
     useState<BeforeInstallPromptEvent | null>(null);
 
+  const downloadsBackRef = useRef<(() => boolean) | null>(null);
   const tabsRef = useRef<BrowserTab[]>(tabs);
   tabsRef.current = tabs;
 
@@ -369,9 +377,11 @@ export default function App() {
         else if (contextMenu) setContextMenu(null);
         else if (pinModal) setPinModal(null);
         else if (addToHomeOpen) setAddToHomeOpen(false);
-        else if (visualSearchOpen) setVisualSearchOpen(false);
-        else if (downloadsOverlayOpen) setDownloadsOverlayOpen(false);
-        else if (activeSheet) setActiveSheet(null);
+        else if (downloadsOverlayOpen) {
+          if (!downloadsBackRef.current?.()) {
+            setDownloadsOverlayOpen(false);
+          }
+        } else if (activeSheet) setActiveSheet(null);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -381,7 +391,6 @@ export default function App() {
     contextMenu,
     pinModal,
     addToHomeOpen,
-    visualSearchOpen,
     downloadsOverlayOpen,
     activeSheet,
   ]);
@@ -431,14 +440,14 @@ export default function App() {
     }
   }, [activeTab?.id, activeTab?.url, checkClipboardForUrl]);
 
-  // 1DM+ Live Multi-Thread Download Progress Engine
+  // Web preview fallback download progress loop (on Android native, OrvixDownloadService streams real bytes/speed)
   const hasActiveDownloads = useMemo(
     () => downloads.some((d) => d.status === 'active'),
     [downloads]
   );
 
   useEffect(() => {
-    if (!hasActiveDownloads) return;
+    if (!hasActiveDownloads || hasNativeOrvixWebView()) return;
     const timer = window.setInterval(() => {
       setDownloads((prev) =>
         prev.map((item) => {
@@ -642,6 +651,7 @@ export default function App() {
       fileUrl: string,
       schedule = false,
       options?: {
+        id?: string;
         filename?: string;
         totalBytes?: number;
         skipNativeTrigger?: boolean;
@@ -656,8 +666,12 @@ export default function App() {
       const totalBytes =
         options?.totalBytes && options.totalBytes > 0
           ? options.totalBytes
+          : hasNativeOrvixWebView()
+          ? 0
           : estimateBytesForExtension(extension);
-      const id = `dl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const id =
+        options?.id?.trim() ||
+        `dl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       const threads = Math.max(1, settings.downloadThreads || 8);
       const entry: DownloadItem = {
         id,
@@ -670,12 +684,17 @@ export default function App() {
         progress: 0,
         totalBytes,
         downloadedBytes: 0,
-        speedBps: schedule ? 0 : 2.1 * 1024 * 1024,
+        speedBps: schedule || hasNativeOrvixWebView() ? 0 : 2.1 * 1024 * 1024,
         threads,
         scheduledFor: schedule ? Date.now() + 3600 * 1000 : undefined,
       };
 
-      setDownloads((prev) => [entry, ...prev].slice(0, 150));
+      setDownloads((prev) => {
+        if (prev.some((d) => d.id === id)) {
+          return prev.map((d) => (d.id === id ? { ...d, ...entry } : d));
+        }
+        return [entry, ...prev].slice(0, 150);
+      });
       if (schedule) {
         showToast(`Scheduled ${filename}`);
       } else {
@@ -690,7 +709,7 @@ export default function App() {
             (currentTab?.url && /^https?:\/\//i.test(currentTab.url)
               ? currentTab.url
               : undefined);
-          void triggerFileDownload(fileUrl, filename, referer);
+          void triggerFileDownload(fileUrl, filename, referer, id);
         }
       }
     },
@@ -698,9 +717,11 @@ export default function App() {
   );
 
   // Sync native Android WebView navigation, redirects, title, loading, and download events back to Orvix tabs
+  // Strictly update URL bar and nativeCanGoBack/nativeCanGoForward from Chromium events without
+  // overwriting or mutating custom JS historyStack/reloadKey (which would wipe native WebView history).
   useEffect(() => {
     return registerNativeWebViewEvents({
-      onPageStarted: ({ tabId, url }) => {
+      onPageStarted: ({ tabId, url, canGoBack: nativeBack, canGoForward: nativeForward }) => {
         if (!tabId) return;
         const cleanUrl = url && url !== 'about:blank' ? url : '';
         setTabs((prev) =>
@@ -715,31 +736,37 @@ export default function App() {
               url: nextUrl,
               title: hostChanged ? deriveTitleFromUrl(nextUrl) : t.title,
               isLoading: true,
+              nativeCanGoBack: nativeBack,
+              nativeCanGoForward: nativeForward,
               pageBlockedCount: hostChanged ? 0 : t.pageBlockedCount ?? 0,
             };
           })
         );
       },
-      onUrlUpdated: ({ tabId, url }) => {
+      onUrlUpdated: ({ tabId, url, canGoBack: nativeBack, canGoForward: nativeForward }) => {
         if (!tabId || !url || url === 'about:blank') return;
         setTabs((prev) =>
           prev.map((t) => {
-            if (t.id !== tabId || t.url === url) return t;
-            const currentTop = t.historyStack[t.historyIndex];
-            const nextStack =
-              url !== currentTop
-                ? [...t.historyStack.slice(0, t.historyIndex + 1), url]
-                : t.historyStack;
+            if (t.id !== tabId) return t;
+            if (
+              t.url === url &&
+              t.nativeCanGoBack === nativeBack &&
+              t.nativeCanGoForward === nativeForward
+            ) {
+              return t;
+            }
+            const hostChanged = extractDomain(url) !== extractDomain(t.url);
             return {
               ...t,
               url,
-              historyStack: nextStack,
-              historyIndex: nextStack.length - 1,
+              title: hostChanged ? deriveTitleFromUrl(url) : t.title,
+              nativeCanGoBack: nativeBack,
+              nativeCanGoForward: nativeForward,
             };
           })
         );
       },
-      onPageFinished: ({ tabId, url, title }) => {
+      onPageFinished: ({ tabId, url, title, canGoBack: nativeBack, canGoForward: nativeForward }) => {
         if (!tabId) return;
         const cleanUrl = url && url !== 'about:blank' ? url : '';
         setTabs((prev) =>
@@ -748,17 +775,12 @@ export default function App() {
             const nextUrl = cleanUrl || t.url;
             const nextTitle =
               title || (nextUrl ? deriveTitleFromUrl(nextUrl) : t.title);
-            const currentTop = t.historyStack[t.historyIndex];
-            const nextStack =
-              nextUrl && nextUrl !== currentTop
-                ? [...t.historyStack.slice(0, t.historyIndex + 1), nextUrl]
-                : t.historyStack;
             return {
               ...t,
               url: nextUrl,
               title: nextTitle,
-              historyStack: nextStack,
-              historyIndex: nextStack.length - 1,
+              nativeCanGoBack: nativeBack,
+              nativeCanGoForward: nativeForward,
               isLoading: false,
             };
           })
@@ -778,14 +800,94 @@ export default function App() {
           prev.map((t) => (t.id === tabId ? { ...t, title } : t))
         );
       },
-      onDownloadRequested: ({ url, filename, contentLength, nativeHandled }) => {
+      onDownloadRequested: ({ id, url, filename, contentLength, nativeHandled }) => {
         if (url) {
           startFileDownload(url, false, {
+            id,
             filename,
             totalBytes: contentLength,
             skipNativeTrigger: Boolean(nativeHandled),
           });
         }
+      },
+      onDownloadProgress: ({
+        id,
+        url,
+        filename,
+        mimetype,
+        status,
+        downloadedBytes,
+        totalBytes,
+        speedBps,
+        progress,
+        localUri,
+      }) => {
+        if (!id) return;
+        setDownloads((prev) => {
+          const exists = prev.some((d) => d.id === id);
+          if (exists) {
+            return prev.map((d) => {
+              if (d.id !== id) return d;
+              const resolvedTotal =
+                totalBytes > 0
+                  ? totalBytes
+                  : status === 'completed'
+                  ? Math.max(downloadedBytes, d.totalBytes)
+                  : d.totalBytes;
+              return {
+                ...d,
+                url: url || d.url,
+                filename: filename || d.filename,
+                mimeType: mimetype || d.mimeType,
+                localUri: localUri || d.localUri,
+                status,
+                downloadedBytes:
+                  status === 'completed'
+                    ? resolvedTotal
+                    : Math.max(0, downloadedBytes),
+                totalBytes: resolvedTotal,
+                speedBps: status === 'active' ? Math.max(0, speedBps) : 0,
+                progress:
+                  status === 'completed'
+                    ? 100
+                    : Math.max(0, Math.min(100, progress)),
+              };
+            });
+          }
+
+          const meta = extractDownloadMetadata(url || filename);
+          const resolvedName = filename || meta.filename;
+          const dotIdx = resolvedName.lastIndexOf('.');
+          const extension =
+            dotIdx >= 0
+              ? resolvedName.slice(dotIdx + 1).toLowerCase()
+              : meta.extension;
+          const resolvedTotal =
+            totalBytes > 0 ? totalBytes : Math.max(0, downloadedBytes);
+          const nextItem: DownloadItem = {
+            id,
+            filename: resolvedName,
+            url: url || `downloads://${resolvedName}`,
+            extension,
+            category: categorizeExtension(extension),
+            timestamp: Date.now(),
+            status,
+            progress:
+              status === 'completed'
+                ? 100
+                : Math.max(0, Math.min(100, progress)),
+            totalBytes: resolvedTotal,
+            downloadedBytes:
+              status === 'completed'
+                ? resolvedTotal
+                : Math.max(0, downloadedBytes),
+            speedBps: status === 'active' ? Math.max(0, speedBps) : 0,
+            threads: Math.max(1, settings.downloadThreads || 8),
+            localUri: localUri || undefined,
+            mimeType: mimetype || undefined,
+          };
+          return [nextItem, ...prev].slice(0, 150);
+        });
       },
       onContextMenu: ({ kind, imageUrl, linkUrl, title, pageUrl }) => {
         if (kind === 'image' && imageUrl) {
@@ -806,7 +908,7 @@ export default function App() {
         }
       },
     });
-  }, [recordHistoryVisit, startFileDownload]);
+  }, [recordHistoryVisit, startFileDownload, settings.downloadThreads]);
 
   const handlePauseDownload = useCallback((id: string) => {
     setDownloads((prev) =>
@@ -814,6 +916,7 @@ export default function App() {
         d.id === id ? { ...d, status: 'paused', speedBps: 0 } : d
       )
     );
+    void pauseNativeDownload(id);
   }, []);
 
   const handleResumeDownload = useCallback(
@@ -825,13 +928,21 @@ export default function App() {
             ? {
                 ...d,
                 status: 'active',
-                speedBps: 2.2 * 1024 * 1024,
+                speedBps: hasNativeOrvixWebView() ? 0 : 2.2 * 1024 * 1024,
               }
             : d
         )
       );
-      if (target && target.status === 'scheduled') {
-        void triggerFileDownload(target.url, target.filename);
+      if (target) {
+        if (
+          target.status === 'scheduled' ||
+          target.status === 'canceled' ||
+          target.status === 'failed'
+        ) {
+          void triggerFileDownload(target.url, target.filename, undefined, id);
+        } else {
+          void resumeNativeDownload(id);
+        }
       }
     },
     [downloads]
@@ -844,56 +955,10 @@ export default function App() {
           d.id === id ? { ...d, status: 'canceled', speedBps: 0 } : d
         )
       );
+      void cancelNativeDownload(id);
       showToast('Download canceled');
     },
     [showToast]
-  );
-
-  const handleRetryDownload = useCallback(
-    (id: string) => {
-      const target = downloads.find((d) => d.id === id);
-      setDownloads((prev) =>
-        prev.map((d) =>
-          d.id === id
-            ? {
-                ...d,
-                status: 'active',
-                progress: 0,
-                downloadedBytes: 0,
-                speedBps: 2.0 * 1024 * 1024,
-              }
-            : d
-        )
-      );
-      if (target) {
-        void triggerFileDownload(target.url, target.filename);
-        showToast(`Retrying ${target.filename}`);
-      }
-    },
-    [downloads, showToast]
-  );
-
-  const handleRefreshExpiredLink = useCallback(
-    (id: string, newUrl: string) => {
-      const target = downloads.find((d) => d.id === id);
-      setDownloads((prev) =>
-        prev.map((d) =>
-          d.id === id
-            ? {
-                ...d,
-                url: newUrl,
-                status: 'active',
-                speedBps: 2.4 * 1024 * 1024,
-              }
-            : d
-        )
-      );
-      if (target) {
-        void triggerFileDownload(newUrl, target.filename);
-      }
-      showToast('Download link refreshed — resuming');
-    },
-    [downloads, showToast]
   );
 
   const handleAddBlockedDomain = useCallback(
@@ -1268,27 +1333,12 @@ export default function App() {
 
   const handleBack = useCallback(() => {
     if (!activeTab) return;
+    // On native Android, rely strictly on Chromium WebView's real step-by-step history stack —
+    // never pop a custom JS historyStack or call loadUrl(previousUrl).
     if (hasNativeOrvixWebView() && activeTab.url && !isInternalBrowserUrl(activeTab.url)) {
       void nativeWebViewGoBack(activeTab.id).then((handled) => {
         if (handled) return;
-        if (activeTab.historyIndex > 0) {
-          const nextIndex = activeTab.historyIndex - 1;
-          const nextUrl = activeTab.historyStack[nextIndex] || '';
-          setTabs((prev) =>
-            prev.map((t) =>
-              t.id === activeTab.id
-                ? {
-                    ...t,
-                    historyIndex: nextIndex,
-                    url: nextUrl,
-                    title: nextUrl ? deriveTitleFromUrl(nextUrl) : 'New tab',
-                    forceIframe: false,
-                    reloadKey: t.reloadKey + 1,
-                  }
-                : t
-            )
-          );
-        } else if (settings.closeTabOnBack && tabs.length > 1) {
+        if (tabs.length > 1 && !activeTab.isPinned) {
           handleCloseTab(activeTab.id);
           showToast('Closed tab on back');
         }
@@ -1322,27 +1372,7 @@ export default function App() {
   const handleForward = useCallback(() => {
     if (!activeTab) return;
     if (hasNativeOrvixWebView() && activeTab.url && !isInternalBrowserUrl(activeTab.url)) {
-      void nativeWebViewGoForward(activeTab.id).then((handled) => {
-        if (handled) return;
-        if (activeTab.historyIndex < activeTab.historyStack.length - 1) {
-          const nextIndex = activeTab.historyIndex + 1;
-          const nextUrl = activeTab.historyStack[nextIndex] || '';
-          setTabs((prev) =>
-            prev.map((t) =>
-              t.id === activeTab.id
-                ? {
-                    ...t,
-                    historyIndex: nextIndex,
-                    url: nextUrl,
-                    title: nextUrl ? deriveTitleFromUrl(nextUrl) : 'New tab',
-                    forceIframe: false,
-                    reloadKey: t.reloadKey + 1,
-                  }
-                : t
-            )
-          );
-        }
-      });
+      void nativeWebViewGoForward(activeTab.id);
       return;
     }
 
@@ -1400,7 +1430,25 @@ export default function App() {
     }
   }, [activeTab, tabs.length, handleCloseTab, handleHome]);
 
-  // Android Capacitor Hardware Back Button Listener (@capacitor/app backButton)
+  const hasOverlayOpen = Boolean(
+    activeSheet ||
+      isDownloadsOpen ||
+      contextMenu ||
+      previewImage ||
+      addToHomeOpen ||
+      pinModal ||
+      addressBarOverlayOpen
+  );
+
+  // Inform Android MainActivity's OnBackPressedCallback whenever any overlay/modal is open
+  // so hardware/gesture Back closes the overlay without navigating the underlying WebView.
+  useEffect(() => {
+    void syncNativeOverlayState(hasOverlayOpen);
+  }, [hasOverlayOpen]);
+
+  // Android Hardware / Gesture Back Button Listener
+  // Checks and closes any open Image Viewer, Context Menu, Downloads 3-dot dropdown/settings,
+  // Downloads overlay, Browser Menu/Sheets, or Address Bar focus first so navigation never gets stuck.
   useEffect(() => {
     const unregister = registerHardwareBackButton(() => {
       if (previewImage) {
@@ -1419,11 +1467,10 @@ export default function App() {
         setAddToHomeOpen(false);
         return;
       }
-      if (visualSearchOpen) {
-        setVisualSearchOpen(false);
-        return;
-      }
       if (isDownloadsOpen) {
+        if (downloadsBackRef.current?.()) {
+          return;
+        }
         handleCloseDownloadsOverlay();
         return;
       }
@@ -1431,32 +1478,48 @@ export default function App() {
         setActiveSheet(null);
         return;
       }
-      if (
-        hasNativeOrvixWebView() &&
-        activeTab?.url &&
-        !isInternalBrowserUrl(activeTab.url)
-      ) {
-        void nativeWebViewGoBack(activeTab.id).then((handled) => {
-          if (handled) return;
-          if (activeTab.historyIndex > 0) {
-            handleBack();
-            return;
-          }
-          if (settings.closeTabOnBack && tabs.length > 1 && !activeTab.isPinned) {
-            handleCloseTab(activeTab.id);
-            return;
-          }
-          const now = Date.now();
-          if (now - exitConfirmTimestampRef.current < 2000) {
-            wipeAllIncognitoSessions();
-            void exitNativeApp();
-          } else {
-            exitConfirmTimestampRef.current = now;
-            showToast('Press Back again to exit Orvix Browser');
-          }
-        });
+      if (addressBarOverlayOpen) {
+        setAddressBarDismissSignal((n) => n + 1);
+        setAddressBarOverlayOpen(false);
         return;
       }
+
+      if (hasNativeOrvixWebView()) {
+        // Self-heal native overlay flag if an overlay just closed before this tick
+        void syncNativeOverlayState(false);
+        if (activeTab?.url && !isInternalBrowserUrl(activeTab.url)) {
+          void nativeWebViewGoBack(activeTab.id).then((handled) => {
+            if (handled) return;
+            if (tabs.length > 1 && !activeTab.isPinned) {
+              handleCloseTab(activeTab.id);
+              return;
+            }
+            const now = Date.now();
+            if (now - exitConfirmTimestampRef.current < 2000) {
+              wipeAllIncognitoSessions();
+              void exitNativeApp();
+            } else {
+              exitConfirmTimestampRef.current = now;
+              showToast('Press Back again to exit Orvix Browser');
+            }
+          });
+          return;
+        }
+        if (tabs.length > 1 && activeTab && !activeTab.isPinned) {
+          handleCloseTab(activeTab.id);
+          return;
+        }
+        const now = Date.now();
+        if (now - exitConfirmTimestampRef.current < 2000) {
+          wipeAllIncognitoSessions();
+          void exitNativeApp();
+        } else {
+          exitConfirmTimestampRef.current = now;
+          showToast('Press Back again to exit Orvix Browser');
+        }
+        return;
+      }
+
       if (activeTab && activeTab.historyIndex > 0) {
         handleBack();
         return;
@@ -1487,10 +1550,10 @@ export default function App() {
     contextMenu,
     pinModal,
     addToHomeOpen,
-    visualSearchOpen,
     isDownloadsOpen,
     handleCloseDownloadsOverlay,
     activeSheet,
+    addressBarOverlayOpen,
     activeTab,
     settings.closeTabOnBack,
     tabs.length,
@@ -1703,8 +1766,23 @@ export default function App() {
   );
 
   const handleCopyImage = useCallback(
-    (imageUrl: string) => {
+    (imageUrl: string, referer?: string) => {
       if (!imageUrl) return;
+
+      // On native Android, download & decode the actual image Bitmap and place a FileProvider
+      // content:// image URI onto ClipboardManager via ClipData.newUri (never the URL text).
+      if (hasNativeOrvixWebView()) {
+        const effectiveReferer =
+          referer ||
+          (activeTab?.url && /^https?:\/\//i.test(activeTab.url)
+            ? activeTab.url
+            : undefined);
+        void copyImageNative(imageUrl, effectiveReferer).then((copied) => {
+          showToast(copied ? 'Image copied' : 'Unable to copy image');
+        });
+        return;
+      }
+
       const copyFallback = () => {
         void copyTextNative(imageUrl).then(() => {
           showToast('Copied');
@@ -1714,8 +1792,7 @@ export default function App() {
       if (
         typeof navigator !== 'undefined' &&
         navigator.clipboard?.write &&
-        typeof ClipboardItem !== 'undefined' &&
-        !hasNativeOrvixWebView()
+        typeof ClipboardItem !== 'undefined'
       ) {
         void fetch(imageUrl)
           .then((res) => (res.ok ? res.blob() : Promise.reject()))
@@ -1728,7 +1805,7 @@ export default function App() {
             ]);
           })
           .then(() => {
-            showToast('Copied');
+            showToast('Image copied');
           })
           .catch(copyFallback);
         return;
@@ -1736,7 +1813,64 @@ export default function App() {
 
       copyFallback();
     },
-    [showToast]
+    [activeTab?.url, showToast]
+  );
+
+  const handleOpenDownload = useCallback(
+    (item: DownloadItem) => {
+      const ext = item.extension.toLowerCase();
+      const isImageFile =
+        item.category === 'images' ||
+        ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'avif'].includes(
+          ext
+        ) ||
+        Boolean(item.mimeType?.startsWith('image/'));
+
+      if (isImageFile) {
+        const canPreviewInOverlay = /^(https?:|data:)/i.test(item.url);
+        if (canPreviewInOverlay) {
+          setPreviewImage({
+            url: item.url,
+            title: item.filename,
+            downloadItem: item,
+          });
+          return;
+        }
+        if (hasNativeOrvixWebView()) {
+          void openNativeDownloadedFile({
+            localUri: item.localUri,
+            filename: item.filename,
+            mimeType: item.mimeType || 'image/*',
+          }).then((opened) => {
+            if (!opened) {
+              showToast('Unable to open downloaded image');
+            }
+          });
+          return;
+        }
+      }
+
+      if (hasNativeOrvixWebView()) {
+        void openNativeDownloadedFile({
+          localUri: item.localUri,
+          filename: item.filename,
+          mimeType: item.mimeType,
+        }).then((opened) => {
+          if (!opened) {
+            showToast('No app found to open this file');
+          }
+        });
+        return;
+      }
+
+      if (/^https?:\/\//i.test(item.url)) {
+        setDownloadsOverlayOpen(false);
+        openUrlInTab(item.url, true, undefined, true);
+      } else {
+        showToast(`Saved: ${item.filename}`);
+      }
+    },
+    [openUrlInTab, showToast]
   );
 
   const handleCopyUrl = useCallback(() => {
@@ -1995,10 +2129,17 @@ export default function App() {
     showToast,
   ]);
 
-  const canGoBack = Boolean(activeTab && activeTab.historyIndex > 0);
-  const canGoForward = Boolean(
-    activeTab && activeTab.historyIndex < activeTab.historyStack.length - 1
+  const isNativeWebTab = Boolean(
+    hasNativeOrvixWebView() && activeTab?.url && !isInternalBrowserUrl(activeTab.url)
   );
+  const canGoBack = isNativeWebTab
+    ? Boolean(activeTab?.nativeCanGoBack)
+    : Boolean(activeTab && activeTab.historyIndex > 0);
+  const canGoForward = isNativeWebTab
+    ? Boolean(activeTab?.nativeCanGoForward)
+    : Boolean(
+        activeTab && activeTab.historyIndex < activeTab.historyStack.length - 1
+      );
 
   return (
     <div
@@ -2051,12 +2192,12 @@ export default function App() {
             dismissedClipboardUrlRef.current = clipboardUrl;
             setClipboardUrl(null);
           }}
-          onOpenVisualSearch={() => setVisualSearchOpen(true)}
           onVoiceStatus={showToast}
           onHome={handleHome}
           onRefreshOrStop={handleRefreshOrStop}
           onOpenMenu={() => setActiveSheet('menu')}
           onOverlayChange={setAddressBarOverlayOpen}
+          dismissSignal={addressBarDismissSignal}
         />
       )}
 
@@ -2075,16 +2216,7 @@ export default function App() {
           url={activeTab.url}
           reloadKey={activeTab.reloadKey}
           isIncognito={activeTab.isIncognito}
-          overlayHidden={Boolean(
-            activeSheet ||
-              isDownloadsOpen ||
-              contextMenu ||
-              previewImage ||
-              visualSearchOpen ||
-              addToHomeOpen ||
-              pinModal ||
-              addressBarOverlayOpen
-          )}
+          overlayHidden={hasOverlayOpen}
           desktopSite={settings.desktopSite}
           userAgent={settings.userAgent}
           customUserAgent={settings.customUserAgent}
@@ -2272,14 +2404,6 @@ export default function App() {
           />
         )}
 
-        {visualSearchOpen && (
-          <VisualSearchModal
-            onNavigate={navigateActiveTab}
-            onCopyText={handleCopyText}
-            onClose={() => setVisualSearchOpen(false)}
-          />
-        )}
-
         {pinModal && (
           <PinLockModal
             mode={pinModal.mode}
@@ -2302,8 +2426,7 @@ export default function App() {
             onPauseDownload={handlePauseDownload}
             onResumeDownload={handleResumeDownload}
             onCancelDownload={handleCancelDownload}
-            onRetryDownload={handleRetryDownload}
-            onRefreshExpiredLink={handleRefreshExpiredLink}
+            onOpenDownload={handleOpenDownload}
             onShareDownload={(item) => {
               void shareUrlNative(item.url, item.filename).then((result) => {
                 if (result === 'copied') showToast('Download link copied');
@@ -2321,6 +2444,7 @@ export default function App() {
               showToast('Downloads cleared');
             }}
             onClosePage={handleCloseDownloadsOverlay}
+            backHandlerRef={downloadsBackRef}
           />
         )}
 
@@ -2337,7 +2461,11 @@ export default function App() {
               openUrlInTab(targetUrl, true, true, true)
             }
             onPreviewImage={(imageUrl, title) =>
-              setPreviewImage({ url: imageUrl, title })
+              setPreviewImage({
+                url: imageUrl,
+                title,
+                referer: contextMenu.pageUrl,
+              })
             }
             onCopyImage={handleCopyImage}
             onCopyLink={(linkUrl) => handleCopyText(linkUrl, 'Link copied')}
@@ -2353,12 +2481,34 @@ export default function App() {
           <ImagePreviewModal
             imageUrl={previewImage.url}
             title={previewImage.title}
+            referer={previewImage.referer}
             onClose={() => setPreviewImage(null)}
-            onOpenInNewTab={(targetUrl) =>
-              openUrlInTab(targetUrl, true, undefined, true)
+            onOpenInNewTab={(targetUrl) => {
+              setDownloadsOverlayOpen(false);
+              openUrlInTab(targetUrl, true, undefined, true);
+            }}
+            onOpenExternal={
+              previewImage.downloadItem && hasNativeOrvixWebView()
+                ? () => {
+                    const dl = previewImage.downloadItem!;
+                    void openNativeDownloadedFile({
+                      localUri: dl.localUri,
+                      filename: dl.filename,
+                      mimeType: dl.mimeType || 'image/*',
+                    }).then((opened) => {
+                      if (!opened) {
+                        showToast('Unable to open image in external app');
+                      }
+                    });
+                  }
+                : undefined
             }
             onCopyImage={handleCopyImage}
-            onDownloadImage={(targetUrl) => startFileDownload(targetUrl, false)}
+            onDownloadImage={
+              previewImage.downloadItem
+                ? undefined
+                : (targetUrl) => startFileDownload(targetUrl, false)
+            }
             onShareImage={handleShareCustomUrl}
           />
         )}

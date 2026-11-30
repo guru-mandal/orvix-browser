@@ -29,7 +29,7 @@ interface ContextMenuModalProps {
   onOpenInNewTab: (url: string) => void;
   onOpenInIncognitoTab: (url: string) => void;
   onPreviewImage: (imageUrl: string, title?: string) => void;
-  onCopyImage: (imageUrl: string) => void;
+  onCopyImage: (imageUrl: string, referer?: string) => void;
   onCopyLink: (linkUrl: string) => void;
   onDownloadUrl: (url: string, referer?: string) => void;
   onShareUrl: (url: string, title: string) => void;
@@ -146,7 +146,7 @@ export const ContextMenuModal: React.FC<ContextMenuModalProps> = ({
                 label="Copy image"
                 onClick={() => {
                   onClose();
-                  onCopyImage(imageUrl);
+                  onCopyImage(imageUrl, payload.pageUrl);
                 }}
               />
               <ContextActionButton
@@ -262,18 +262,22 @@ const ContextActionButton: React.FC<ContextActionButtonProps> = ({
 interface ImagePreviewModalProps {
   imageUrl: string;
   title?: string;
+  referer?: string;
   onClose: () => void;
   onOpenInNewTab: (url: string) => void;
-  onCopyImage: (url: string) => void;
-  onDownloadImage: (url: string) => void;
+  onOpenExternal?: () => void;
+  onCopyImage: (url: string, referer?: string) => void;
+  onDownloadImage?: (url: string) => void;
   onShareImage: (url: string, title: string) => void;
 }
 
 export const ImagePreviewModal: React.FC<ImagePreviewModalProps> = ({
   imageUrl,
   title,
+  referer,
   onClose,
   onOpenInNewTab,
+  onOpenExternal,
   onCopyImage,
   onDownloadImage,
   onShareImage,
@@ -338,11 +342,15 @@ export const ImagePreviewModal: React.FC<ImagePreviewModalProps> = ({
               type="button"
               onClick={() => {
                 onClose();
-                onOpenInNewTab(imageUrl);
+                if (onOpenExternal) {
+                  onOpenExternal();
+                } else {
+                  onOpenInNewTab(imageUrl);
+                }
               }}
               className="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white transition-colors"
             >
-              Open in new tab
+              {onOpenExternal ? 'Open in Gallery' : 'Open in new tab'}
             </button>
           </div>
         )}
@@ -350,33 +358,46 @@ export const ImagePreviewModal: React.FC<ImagePreviewModalProps> = ({
 
       {/* Bottom Action Bar */}
       <div className="shrink-0 flex items-center justify-center gap-2 px-4 py-3 border-t border-white/10 bg-black/60">
+        {onOpenExternal ? (
+          <button
+            type="button"
+            onClick={onOpenExternal}
+            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-medium transition-colors"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            <span>Open in App</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              onOpenInNewTab(imageUrl);
+            }}
+            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-medium transition-colors"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            <span>New tab</span>
+          </button>
+        )}
         <button
           type="button"
-          onClick={() => {
-            onClose();
-            onOpenInNewTab(imageUrl);
-          }}
-          className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-medium transition-colors"
-        >
-          <ExternalLink className="w-3.5 h-3.5" />
-          <span>New tab</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => onCopyImage(imageUrl)}
+          onClick={() => onCopyImage(imageUrl, referer)}
           className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-medium transition-colors"
         >
           <Copy className="w-3.5 h-3.5" />
           <span>Copy</span>
         </button>
-        <button
-          type="button"
-          onClick={() => onDownloadImage(imageUrl)}
-          className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold transition-colors"
-        >
-          <Download className="w-3.5 h-3.5" />
-          <span>Download</span>
-        </button>
+        {onDownloadImage && (
+          <button
+            type="button"
+            onClick={() => onDownloadImage(imageUrl)}
+            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold transition-colors"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Download</span>
+          </button>
+        )}
         <button
           type="button"
           onClick={() => onShareImage(imageUrl, label)}

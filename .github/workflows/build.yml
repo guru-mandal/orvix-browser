@@ -43,6 +43,7 @@ jobs:
           fi
           mkdir -p android/app/src/main/java/com/mandal/orvix
           cp android-native/OrvixWebViewPlugin.java android/app/src/main/java/com/mandal/orvix/OrvixWebViewPlugin.java
+          cp android-native/OrvixDownloadService.java android/app/src/main/java/com/mandal/orvix/OrvixDownloadService.java
           cp android-native/MainActivity.java android/app/src/main/java/com/mandal/orvix/MainActivity.java
           npx cap sync android
 
@@ -66,7 +67,10 @@ jobs:
               "android.permission.ACCESS_NETWORK_STATE",
               "android.permission.CAMERA",
               "android.permission.RECORD_AUDIO",
+              "android.permission.MODIFY_AUDIO_SETTINGS",
               "android.permission.POST_NOTIFICATIONS",
+              "android.permission.FOREGROUND_SERVICE",
+              "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
               "android.permission.READ_EXTERNAL_STORAGE",
               "android.permission.WRITE_EXTERNAL_STORAGE"
             ];
@@ -149,8 +153,45 @@ jobs:
               xml = xml.replace(activityRegex, `${openTag}${body}\n        ${closeTag}`);
             }
 
+            // Ensure FileProvider is registered for clipboard image Bitmaps and downloaded file intents
+            if (!xml.includes("androidx.core.content.FileProvider")) {
+              const providerBlock = `        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="\${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>\n    </application>`;
+              xml = xml.replace(/<\/application>/, providerBlock);
+            }
+
+            // Register OrvixDownloadService ForegroundService for Orvix-branded downloads
+            if (!xml.includes("OrvixDownloadService")) {
+              const serviceBlock = `        <service
+            android:name=".OrvixDownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />\n    </application>`;
+              xml = xml.replace(/<\/application>/, serviceBlock);
+            }
+
             fs.writeFileSync(manifestPath, xml, "utf8");
-            console.log("Updated AndroidManifest.xml with default browser intent filters and permissions.");
+
+            // Ensure res/xml/file_paths.xml exposes cache-path (for Copy Image Bitmaps) and external Downloads
+            const filePathsDir = "android/app/src/main/res/xml";
+            fs.mkdirSync(filePathsDir, { recursive: true });
+            const filePathsXml = `<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <cache-path name="orvix_cache" path="." />
+    <files-path name="orvix_files" path="." />
+    <external-path name="external_files" path="." />
+    <external-files-path name="my_files" path="." />
+    <external-cache-path name="external_cache" path="." />
+</paths>
+`;
+            fs.writeFileSync(`${filePathsDir}/file_paths.xml`, filePathsXml, "utf8");
+            console.log("Updated AndroidManifest.xml with audio/default browser permissions, FileProvider, file_paths.xml, and OrvixDownloadService.");
           '
 
       - name: Generate custom Android launcher icons

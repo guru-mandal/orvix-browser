@@ -7,7 +7,6 @@ import {
   Info,
   Mic,
   MicOff,
-  Camera,
   Search,
   Globe,
   History,
@@ -37,6 +36,11 @@ import {
   SearchEngineId,
   SpeedDialShortcut,
 } from '../types/browser';
+import {
+  isCapacitorNative,
+  requestNativeMicrophonePermission,
+  startNativeVoiceSearch,
+} from '../services/capacitorBridge';
 
 interface AddressBarProps {
   url: string;
@@ -57,12 +61,12 @@ interface AddressBarProps {
   onFocusAddressBar: () => void;
   onOpenClipboardUrl: (url: string) => void;
   onDismissClipboardUrl: () => void;
-  onOpenVisualSearch: () => void;
   onVoiceStatus: (msg: string) => void;
   onHome: () => void;
   onRefreshOrStop: () => void;
   onOpenMenu: () => void;
   onOverlayChange?: (open: boolean) => void;
+  dismissSignal?: number;
 }
 
 interface SearchSuggestion {
@@ -194,12 +198,12 @@ export const AddressBar: React.FC<AddressBarProps> = ({
   onCopyUrl,
   onFocusAddressBar,
   onOpenClipboardUrl,
-  onOpenVisualSearch,
   onVoiceStatus,
   onHome,
   onRefreshOrStop,
   onOpenMenu,
   onOverlayChange,
+  dismissSignal,
 }) => {
   const [isFocused, setIsFocused] = useState(false);
   const [inputValue, setInputValue] = useState(url);
@@ -219,6 +223,13 @@ export const AddressBar: React.FC<AddressBarProps> = ({
   useEffect(() => {
     onOverlayChange?.(isFocused || engineMenuOpen);
   }, [isFocused, engineMenuOpen, onOverlayChange]);
+
+  useEffect(() => {
+    if (!dismissSignal) return;
+    setIsFocused(false);
+    setEngineMenuOpen(false);
+    inputRef.current?.blur();
+  }, [dismissSignal]);
 
   useEffect(() => {
     if (!isFocused) {
@@ -406,7 +417,7 @@ export const AddressBar: React.FC<AddressBarProps> = ({
     inputRef.current?.blur();
   };
 
-  const handleVoiceSearch = () => {
+  const handleVoiceSearch = async () => {
     if (isListening) {
       try {
         recognitionRef.current?.stop();
@@ -415,6 +426,34 @@ export const AddressBar: React.FC<AddressBarProps> = ({
       }
       setIsListening(false);
       return;
+    }
+
+    // On native Android, request runtime RECORD_AUDIO permission first via MainActivity's
+    // ActivityResultLauncher and launch Android's native speech recognizer directly.
+    if (isCapacitorNative()) {
+      setIsListening(true);
+      const nativeResult = await startNativeVoiceSearch();
+      if (nativeResult.supported) {
+        setIsListening(false);
+        if (nativeResult.error === 'denied') {
+          onVoiceStatus('Microphone permission denied');
+          return;
+        }
+        if (nativeResult.transcript) {
+          setInputValue(nativeResult.transcript);
+          onNavigate(nativeResult.transcript);
+          setIsFocused(false);
+          inputRef.current?.blur();
+        }
+        return;
+      }
+
+      const granted = await requestNativeMicrophonePermission();
+      setIsListening(false);
+      if (!granted) {
+        onVoiceStatus('Microphone permission denied');
+        return;
+      }
     }
 
     const win = window as unknown as {
@@ -595,7 +634,7 @@ export const AddressBar: React.FC<AddressBarProps> = ({
               }`}
             />
 
-            {/* Inner Right: Clear (when typing) OR Bookmark + Camera/Lens + Microphone */}
+            {/* Inner Right: Clear (when typing) OR Bookmark + Microphone */}
             {isFocused && inputValue ? (
               <button
                 type="button"
@@ -629,23 +668,11 @@ export const AddressBar: React.FC<AddressBarProps> = ({
                   </button>
                 )}
 
-                {/* Camera / Lens (Visual & QR Search) */}
+                {/* Microphone (Voice Search with Native Android Permission & Web Speech Fallback) */}
                 <button
                   type="button"
                   onMouseDown={(e) => e.preventDefault()}
-                  onClick={onOpenVisualSearch}
-                  aria-label="Visual and image search"
-                  title="Visual & Lens search"
-                  className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors shrink-0 ${pillActionIconClass}`}
-                >
-                  <Camera className="w-[16px] h-[16px]" strokeWidth={1.85} />
-                </button>
-
-                {/* Microphone (Voice Search via Web Speech API) */}
-                <button
-                  type="button"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={handleVoiceSearch}
+                  onClick={() => void handleVoiceSearch()}
                   aria-label={
                     isListening ? 'Stop voice search' : 'Voice search'
                   }

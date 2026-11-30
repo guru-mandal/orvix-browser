@@ -15,8 +15,6 @@ import {
   Music,
   Pause,
   Play,
-  RefreshCw,
-  RotateCcw,
   Search,
   Settings,
   Share2,
@@ -42,13 +40,13 @@ interface DownloadsPageProps {
   onPauseDownload: (id: string) => void;
   onResumeDownload: (id: string) => void;
   onCancelDownload: (id: string) => void;
-  onRetryDownload: (id: string) => void;
-  onRefreshExpiredLink: (id: string, newUrl: string) => void;
+  onOpenDownload: (item: DownloadItem) => void;
   onShareDownload: (item: DownloadItem) => void;
   onCopyLink: (url: string) => void;
   onDeleteDownload: (id: string) => void;
   onClearDownloads: () => void;
   onClosePage: () => void;
+  backHandlerRef?: React.MutableRefObject<(() => boolean) | null>;
 }
 
 type FilterChipId = 'all' | 'audio' | 'images' | 'other' | 'videos';
@@ -196,13 +194,13 @@ export const DownloadsPage: React.FC<DownloadsPageProps> = ({
   onPauseDownload,
   onResumeDownload,
   onCancelDownload,
-  onRetryDownload,
-  onRefreshExpiredLink,
+  onOpenDownload,
   onShareDownload,
   onCopyLink,
   onDeleteDownload,
   onClearDownloads,
   onClosePage,
+  backHandlerRef,
 }) => {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -211,10 +209,8 @@ export const DownloadsPage: React.FC<DownloadsPageProps> = ({
   const [confirmClear, setConfirmClear] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
-  // Per-row 3-dot action menu & Refresh Expired Link inline editor
+  // Per-row 3-dot action menu
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
-  const [refreshingId, setRefreshingId] = useState<string | null>(null);
-  const [refreshedUrl, setRefreshedUrl] = useState('');
 
   useEffect(() => {
     if (!openMenuId) return;
@@ -222,6 +218,31 @@ export const DownloadsPage: React.FC<DownloadsPageProps> = ({
     window.addEventListener('pointerdown', handleOutside);
     return () => window.removeEventListener('pointerdown', handleOutside);
   }, [openMenuId]);
+
+  // Let Android hardware/gesture Back dismiss an open 3-dot dropdown or Download Settings
+  // modal cleanly before closing the full-screen Downloads overlay itself.
+  useEffect(() => {
+    if (!backHandlerRef) return;
+    backHandlerRef.current = () => {
+      if (openMenuId) {
+        setOpenMenuId(null);
+        return true;
+      }
+      if (settingsOpen) {
+        setSettingsOpen(false);
+        return true;
+      }
+      if (searchOpen && hasDownloads) {
+        setSearchOpen(false);
+        setSearchQuery('');
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      backHandlerRef.current = null;
+    };
+  }, [backHandlerRef, openMenuId, settingsOpen, searchOpen, downloads.length]);
 
   const totalUsedBytes = useMemo(() => {
     return downloads.reduce(
@@ -269,18 +290,6 @@ export const DownloadsPage: React.FC<DownloadsPageProps> = ({
 
     return groups;
   }, [filteredDownloads]);
-
-  const handleCommitRefresh = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!refreshingId || !refreshedUrl.trim()) return;
-    const trimmed = refreshedUrl.trim();
-    const normalized = /^https?:\/\//i.test(trimmed)
-      ? trimmed
-      : `https://${trimmed}`;
-    onRefreshExpiredLink(refreshingId, normalized);
-    setRefreshingId(null);
-    setRefreshedUrl('');
-  };
 
   const hasDownloads = downloads.length > 0;
   const showSearchPill = !hasDownloads || searchOpen;
@@ -462,7 +471,6 @@ export const DownloadsPage: React.FC<DownloadsPageProps> = ({
                         {group.items.map((item) => {
                           const domain = extractDomain(item.url);
                           const isCompleted = item.status === 'completed';
-                          const isRefreshing = refreshingId === item.id;
                           const menuOpen = openMenuId === item.id;
 
                           const subtitleText =
@@ -485,7 +493,15 @@ export const DownloadsPage: React.FC<DownloadsPageProps> = ({
                           return (
                             <div
                               key={item.id}
-                              className="relative rounded-xl px-2 py-2.5 hover:bg-black/[0.03] dark:hover:bg-white/[0.04] transition-colors"
+                              onClick={() => {
+                                if (isCompleted) {
+                                  setOpenMenuId(null);
+                                  onOpenDownload(item);
+                                }
+                              }}
+                              className={`relative rounded-xl px-2 py-2.5 hover:bg-black/[0.03] dark:hover:bg-white/[0.04] transition-colors ${
+                                isCompleted ? 'cursor-pointer' : ''
+                              }`}
                             >
                               <div className="flex items-center gap-3.5">
                                 {/* Left: Rounded Square File-Type Icon */}
@@ -504,7 +520,10 @@ export const DownloadsPage: React.FC<DownloadsPageProps> = ({
                                 </div>
 
                                 {/* Right: Vertical Three-Dot (⋮) Action Menu Trigger */}
-                                <div className="relative shrink-0">
+                                <div
+                                  className="relative shrink-0"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
                                   <button
                                     type="button"
                                     onPointerDown={(e) => e.stopPropagation()}
@@ -526,17 +545,18 @@ export const DownloadsPage: React.FC<DownloadsPageProps> = ({
                                       className="absolute right-0 top-10 z-40 w-44 rounded-xl bg-white dark:bg-[#23262A] border border-slate-200 dark:border-white/10 shadow-2xl py-1 overflow-hidden"
                                     >
                                       {isCompleted && (
-                                        <a
-                                          href={item.url}
-                                          target="_blank"
-                                          rel="noopener noreferrer"
-                                          download={item.filename}
-                                          onClick={() => setOpenMenuId(null)}
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            setOpenMenuId(null);
+                                            onOpenDownload(item);
+                                          }}
                                           className="w-full flex items-center gap-2.5 px-3.5 h-9 text-xs font-medium text-slate-800 dark:text-[#E8EAED] hover:bg-slate-100 dark:hover:bg-white/[0.08]"
                                         >
                                           <ExternalLink className="w-3.5 h-3.5 text-teal-400" />
-                                          <span>Open / Save</span>
-                                        </a>
+                                          <span>Open</span>
+                                        </button>
                                       )}
 
                                       <button
@@ -563,19 +583,6 @@ export const DownloadsPage: React.FC<DownloadsPageProps> = ({
                                         <span>Copy Link</span>
                                       </button>
 
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          setRefreshingId(item.id);
-                                          setRefreshedUrl(item.url);
-                                          setOpenMenuId(null);
-                                        }}
-                                        className="w-full flex items-center gap-2.5 px-3.5 h-9 text-xs font-medium text-slate-800 dark:text-[#E8EAED] hover:bg-slate-100 dark:hover:bg-white/[0.08]"
-                                      >
-                                        <RefreshCw className="w-3.5 h-3.5 text-sky-400" />
-                                        <span>Refresh Link</span>
-                                      </button>
-
                                       <div className="my-1 border-t border-slate-200/70 dark:border-white/[0.08]" />
 
                                       <button
@@ -594,7 +601,7 @@ export const DownloadsPage: React.FC<DownloadsPageProps> = ({
                                 </div>
                               </div>
 
-                              {/* 1DM+ Live Progress Bar & Pause / Resume / Cancel / Retry Controls (for active/paused/scheduled/failed) */}
+                              {/* Live Progress Bar & Pause / Resume + Cancel Controls */}
                               {!isCompleted && (
                                 <div className="mt-2.5 pl-[54px] space-y-2">
                                   <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-white/10 overflow-hidden">
@@ -619,29 +626,16 @@ export const DownloadsPage: React.FC<DownloadsPageProps> = ({
                                   </div>
 
                                   <div className="flex flex-wrap items-center gap-1.5">
-                                    {item.status === 'active' && (
-                                      <>
-                                        <button
-                                          type="button"
-                                          onClick={() => onPauseDownload(item.id)}
-                                          className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-slate-200/70 dark:bg-white/[0.08] text-xs font-medium hover:bg-slate-200 dark:hover:bg-white/15"
-                                        >
-                                          <Pause className="w-3 h-3" />
-                                          <span>Pause</span>
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => onCancelDownload(item.id)}
-                                          className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg text-xs font-medium text-rose-400 hover:bg-rose-500/10"
-                                        >
-                                          <X className="w-3 h-3" />
-                                          <span>Cancel</span>
-                                        </button>
-                                      </>
-                                    )}
-
-                                    {(item.status === 'paused' ||
-                                      item.status === 'scheduled') && (
+                                    {item.status === 'active' ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => onPauseDownload(item.id)}
+                                        className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-slate-200/70 dark:bg-white/[0.08] text-xs font-medium hover:bg-slate-200 dark:hover:bg-white/15"
+                                      >
+                                        <Pause className="w-3 h-3" />
+                                        <span>Pause</span>
+                                      </button>
+                                    ) : (
                                       <button
                                         type="button"
                                         onClick={() => onResumeDownload(item.id)}
@@ -652,71 +646,22 @@ export const DownloadsPage: React.FC<DownloadsPageProps> = ({
                                         ) : (
                                           <Play className="w-3 h-3" />
                                         )}
-                                        <span>
-                                          {item.status === 'scheduled'
-                                            ? 'Start Now'
-                                            : 'Resume'}
-                                        </span>
+                                        <span>Resume</span>
                                       </button>
                                     )}
 
-                                    {(item.status === 'failed' ||
-                                      item.status === 'canceled') && (
+                                    {item.status !== 'canceled' && (
                                       <button
                                         type="button"
-                                        onClick={() => onRetryDownload(item.id)}
-                                        className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-teal-600 text-white text-xs font-semibold hover:bg-teal-500"
+                                        onClick={() => onCancelDownload(item.id)}
+                                        className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg text-xs font-medium text-rose-400 hover:bg-rose-500/10"
                                       >
-                                        <RotateCcw className="w-3 h-3" />
-                                        <span>Retry</span>
+                                        <X className="w-3 h-3" />
+                                        <span>Cancel</span>
                                       </button>
                                     )}
-
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setRefreshingId(item.id);
-                                        setRefreshedUrl(item.url);
-                                      }}
-                                      className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-slate-200/70 dark:bg-white/[0.08] text-xs font-medium hover:bg-slate-200 dark:hover:bg-white/15"
-                                    >
-                                      <RefreshCw className="w-3 h-3 text-sky-400" />
-                                      <span>Refresh Link</span>
-                                    </button>
                                   </div>
                                 </div>
-                              )}
-
-                              {/* Inline Refresh Expired Link Editor */}
-                              {isRefreshing && (
-                                <form
-                                  onSubmit={handleCommitRefresh}
-                                  className="mt-2.5 pl-[54px] flex items-center gap-2"
-                                >
-                                  <input
-                                    type="text"
-                                    autoFocus
-                                    value={refreshedUrl}
-                                    onChange={(e) =>
-                                      setRefreshedUrl(e.target.value)
-                                    }
-                                    placeholder="Paste refreshed URL (keeps progress)"
-                                    className="flex-1 min-w-0 h-8 px-3 rounded-lg bg-white dark:bg-[#2b2f33] border border-teal-500/60 font-mono text-xs focus:outline-none"
-                                  />
-                                  <button
-                                    type="submit"
-                                    className="h-8 px-3 rounded-lg bg-teal-600 text-white text-xs font-semibold hover:bg-teal-500 shrink-0"
-                                  >
-                                    Update
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setRefreshingId(null)}
-                                    className="h-8 px-2 rounded-lg text-xs text-slate-400 hover:bg-white/10 shrink-0"
-                                  >
-                                    Cancel
-                                  </button>
-                                </form>
                               )}
                             </div>
                           );

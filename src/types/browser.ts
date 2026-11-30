@@ -58,6 +58,8 @@ export interface BrowserTab {
   forceIframe?: boolean;
   reloadKey: number;
   pageBlockedCount?: number;
+  nativeCanGoBack?: boolean;
+  nativeCanGoForward?: boolean;
 }
 
 export interface ClosedTabEntry {
@@ -97,6 +99,8 @@ export interface DownloadItem {
   speedBps: number;
   threads: number;
   scheduledFor?: number;
+  localUri?: string;
+  mimeType?: string;
 }
 
 export interface SitePermissions {

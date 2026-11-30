@@ -94,6 +94,7 @@ interface CapacitorWindow extends Window {
           height: number;
         }) => Promise<void>;
         setVisible?: (options: { visible: boolean }) => Promise<void>;
+        setOverlayOpen?: (options: { open: boolean }) => Promise<void>;
         goBack?: (options: { tabId: string }) => Promise<{ handled?: boolean }>;
         goForward?: (options: { tabId: string }) => Promise<{ handled?: boolean }>;
         reload?: (options: { tabId: string }) => Promise<void>;
@@ -128,10 +129,13 @@ interface CapacitorWindow extends Window {
             | 'urlUpdated'
             | 'titleChanged'
             | 'downloadRequested'
+            | 'downloadProgress'
             | 'contextMenu'
-            | 'externalUrl',
+            | 'externalUrl'
+            | 'hardwareBack',
           callback: (event: {
             kind?: 'ad' | 'redirect' | 'image' | 'link';
+            id?: string;
             tabId?: string;
             url?: string;
             imageUrl?: string;
@@ -140,10 +144,16 @@ interface CapacitorWindow extends Window {
             title?: string;
             filename?: string;
             contentLength?: number;
+            downloadedBytes?: number;
+            totalBytes?: number;
+            speedBps?: number;
+            progress?: number;
+            status?: 'active' | 'paused' | 'completed' | 'canceled' | 'failed';
             nativeHandled?: boolean;
             canGoBack?: boolean;
             canGoForward?: boolean;
             mimetype?: string;
+            localUri?: string;
           }) => void
         ) => Promise<CapacitorListenerHandle> | CapacitorListenerHandle;
         setForceDarkMode: (options: {
@@ -156,11 +166,20 @@ interface CapacitorWindow extends Window {
           cache: boolean;
         }) => Promise<void>;
         downloadFile: (options: {
+          id?: string;
           url: string;
           filename: string;
           referer?: string;
           mimeType?: string;
         }) => Promise<void>;
+        pauseDownload?: (options: { id: string }) => Promise<void>;
+        resumeDownload?: (options: { id: string }) => Promise<void>;
+        cancelDownload?: (options: { id: string }) => Promise<void>;
+        openDownloadedFile?: (options: {
+          localUri?: string;
+          filename: string;
+          mimeType?: string;
+        }) => Promise<{ opened?: boolean }>;
         findInPage: (options: { query: string }) => Promise<void>;
         savePageOffline: (options: {
           url: string;
@@ -176,6 +195,15 @@ interface CapacitorWindow extends Window {
           title?: string;
         }) => Promise<void>;
         copyToClipboard?: (options: { text: string }) => Promise<void>;
+        copyImageToClipboard?: (options: {
+          imageUrl: string;
+          referer?: string;
+        }) => Promise<{ copied?: boolean }>;
+        requestMicrophonePermission?: () => Promise<{ granted?: boolean }>;
+        startVoiceSearch?: () => Promise<{
+          transcript?: string;
+          error?: string;
+        }>;
       };
     };
   };
@@ -284,6 +312,18 @@ export async function setNativeWebViewVisible(visible: boolean): Promise<void> {
   }
 }
 
+export async function syncNativeOverlayState(open: boolean): Promise<void> {
+  const win = window as CapacitorWindow;
+  const plugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (plugin?.setOverlayOpen) {
+    try {
+      await plugin.setOverlayOpen({ open });
+    } catch {
+      // Ignore overlay state sync errors
+    }
+  }
+}
+
 export async function nativeWebViewGoBack(tabId: string): Promise<boolean> {
   const win = window as CapacitorWindow;
   const plugin = win.Capacitor?.Plugins?.OrvixWebView;
@@ -378,11 +418,24 @@ export interface NativeWebViewEventHandlers {
   }) => void;
   onTitleChanged?: (evt: { tabId: string; title: string; url: string }) => void;
   onDownloadRequested?: (evt: {
+    id?: string;
     tabId: string;
     url: string;
     filename?: string;
     contentLength?: number;
     nativeHandled?: boolean;
+  }) => void;
+  onDownloadProgress?: (evt: {
+    id: string;
+    url: string;
+    filename: string;
+    mimetype?: string;
+    status: 'active' | 'paused' | 'completed' | 'canceled' | 'failed';
+    downloadedBytes: number;
+    totalBytes: number;
+    speedBps: number;
+    progress: number;
+    localUri?: string;
   }) => void;
   onContextMenu?: (evt: {
     tabId: string;
@@ -484,6 +537,7 @@ export function registerNativeWebViewEvents(
         plugin.addListener('downloadRequested', (evt) => {
           if (removed || !evt.url) return;
           handlers.onDownloadRequested?.({
+            id: evt.id || undefined,
             tabId: evt.tabId || '',
             url: evt.url,
             filename: evt.filename || undefined,
@@ -492,6 +546,27 @@ export function registerNativeWebViewEvents(
                 ? evt.contentLength
                 : undefined,
             nativeHandled: Boolean(evt.nativeHandled),
+          });
+        })
+      );
+    }
+    if (handlers.onDownloadProgress) {
+      attach(
+        plugin.addListener('downloadProgress', (evt) => {
+          if (removed || !evt.id) return;
+          handlers.onDownloadProgress?.({
+            id: evt.id,
+            url: evt.url || '',
+            filename: evt.filename || '',
+            mimetype: evt.mimetype || undefined,
+            status: evt.status || 'active',
+            downloadedBytes:
+              typeof evt.downloadedBytes === 'number' ? evt.downloadedBytes : 0,
+            totalBytes:
+              typeof evt.totalBytes === 'number' ? evt.totalBytes : 0,
+            speedBps: typeof evt.speedBps === 'number' ? evt.speedBps : 0,
+            progress: typeof evt.progress === 'number' ? evt.progress : 0,
+            localUri: evt.localUri || undefined,
           });
         })
       );
@@ -617,9 +692,12 @@ export function registerExternalUrlIntentListener(
 }
 
 /**
- * Registers the Android hardware back button listener via `@capacitor/app`
- * (`Capacitor.Plugins.App.addListener('backButton', ...)`) plus Cordova/Android
- * `document` `backbutton` fallback.
+ * Registers the Android hardware/gesture Back button listener.
+ * When `OrvixWebView` is active (native Android APK), `MainActivity`'s
+ * `OnBackPressedCallback` handles fullscreen exit and single-step
+ * `webView.goBack()` synchronously and emits `OrvixWebView.hardwareBack`
+ * ONLY when an overlay must be closed or `!webView.canGoBack()`, ensuring
+ * zero duplicate triggers with `@capacitor/app`'s `backButton` listener.
  */
 export function registerHardwareBackButton(
   onBackPress: () => void
@@ -628,23 +706,52 @@ export function registerHardwareBackButton(
   let removed = false;
   let listenerHandle: CapacitorListenerHandle | null = null;
 
+  const attachHandle = (
+    maybePromise: Promise<CapacitorListenerHandle> | CapacitorListenerHandle
+  ) => {
+    if (
+      maybePromise &&
+      typeof (maybePromise as Promise<CapacitorListenerHandle>).then === 'function'
+    ) {
+      void (maybePromise as Promise<CapacitorListenerHandle>).then((handle) => {
+        if (removed) {
+          void handle.remove();
+        } else {
+          listenerHandle = handle;
+        }
+      });
+    } else if (maybePromise) {
+      listenerHandle = maybePromise as CapacitorListenerHandle;
+    }
+  };
+
+  const webViewPlugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (hasNativeOrvixWebView() && webViewPlugin?.addListener) {
+    try {
+      attachHandle(
+        webViewPlugin.addListener('hardwareBack', () => {
+          if (!removed) onBackPress();
+        })
+      );
+    } catch {
+      // Safe fallback
+    }
+    return () => {
+      removed = true;
+      if (listenerHandle) {
+        void listenerHandle.remove();
+      }
+    };
+  }
+
   const appPlugin = win.Capacitor?.Plugins?.App;
   if (appPlugin?.addListener) {
     try {
-      const maybePromise = appPlugin.addListener('backButton', () => {
-        if (!removed) onBackPress();
-      });
-      if (maybePromise && typeof (maybePromise as Promise<CapacitorListenerHandle>).then === 'function') {
-        void (maybePromise as Promise<CapacitorListenerHandle>).then((handle) => {
-          if (removed) {
-            void handle.remove();
-          } else {
-            listenerHandle = handle;
-          }
-        });
-      } else {
-        listenerHandle = maybePromise as CapacitorListenerHandle;
-      }
+      attachHandle(
+        appPlugin.addListener('backButton', () => {
+          if (!removed) onBackPress();
+        })
+      );
     } catch {
       // Safe fallback in web preview
     }
@@ -785,17 +892,19 @@ export async function openExternalAppIntent(url: string): Promise<boolean> {
 }
 
 /**
- * Triggers native file download in Capacitor WebView or browser save anchor in web preview.
+ * Triggers Orvix's built-in ForegroundService download engine in Capacitor Android
+ * or browser save anchor in web preview.
  */
 export async function triggerFileDownload(
   url: string,
   filename: string,
-  referer?: string
+  referer?: string,
+  id?: string
 ): Promise<void> {
   const win = window as CapacitorWindow;
   const webViewPlugin = win.Capacitor?.Plugins?.OrvixWebView;
   if (webViewPlugin?.downloadFile) {
-    await webViewPlugin.downloadFile({ url, filename, referer });
+    await webViewPlugin.downloadFile({ id, url, filename, referer });
     return;
   }
 
@@ -811,6 +920,42 @@ export async function triggerFileDownload(
     document.body.removeChild(anchor);
   } catch {
     // Fallback handled by Downloads drawer record
+  }
+}
+
+export async function pauseNativeDownload(id: string): Promise<void> {
+  const win = window as CapacitorWindow;
+  const webViewPlugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (webViewPlugin?.pauseDownload) {
+    try {
+      await webViewPlugin.pauseDownload({ id });
+    } catch {
+      // Ignore
+    }
+  }
+}
+
+export async function resumeNativeDownload(id: string): Promise<void> {
+  const win = window as CapacitorWindow;
+  const webViewPlugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (webViewPlugin?.resumeDownload) {
+    try {
+      await webViewPlugin.resumeDownload({ id });
+    } catch {
+      // Ignore
+    }
+  }
+}
+
+export async function cancelNativeDownload(id: string): Promise<void> {
+  const win = window as CapacitorWindow;
+  const webViewPlugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (webViewPlugin?.cancelDownload) {
+    try {
+      await webViewPlugin.cancelDownload({ id });
+    } catch {
+      // Ignore
+    }
   }
 }
 
@@ -853,6 +998,84 @@ export async function copyTextNative(text: string): Promise<boolean> {
     }
   }
   return false;
+}
+
+export async function copyImageNative(
+  imageUrl: string,
+  referer?: string
+): Promise<boolean> {
+  if (!imageUrl) return false;
+  const win = window as CapacitorWindow;
+  const webViewPlugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (webViewPlugin?.copyImageToClipboard) {
+    try {
+      const res = await webViewPlugin.copyImageToClipboard({
+        imageUrl,
+        referer,
+      });
+      return Boolean(res?.copied);
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export async function openNativeDownloadedFile(options: {
+  localUri?: string;
+  filename: string;
+  mimeType?: string;
+}): Promise<boolean> {
+  const win = window as CapacitorWindow;
+  const webViewPlugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (webViewPlugin?.openDownloadedFile) {
+    try {
+      const res = await webViewPlugin.openDownloadedFile(options);
+      return Boolean(res?.opened);
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export async function requestNativeMicrophonePermission(): Promise<boolean> {
+  const win = window as CapacitorWindow;
+  const webViewPlugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (webViewPlugin?.requestMicrophonePermission) {
+    try {
+      const res = await webViewPlugin.requestMicrophonePermission();
+      return Boolean(res?.granted);
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+export async function startNativeVoiceSearch(): Promise<{
+  supported: boolean;
+  transcript?: string;
+  error?: string;
+}> {
+  const win = window as CapacitorWindow;
+  const webViewPlugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (webViewPlugin?.startVoiceSearch) {
+    try {
+      const res = await webViewPlugin.startVoiceSearch();
+      if (res?.error === 'unavailable') {
+        return { supported: false, error: 'unavailable' };
+      }
+      return {
+        supported: true,
+        transcript: res?.transcript || '',
+        error: res?.error,
+      };
+    } catch {
+      return { supported: false, error: 'unavailable' };
+    }
+  }
+  return { supported: false };
 }
 
 export async function shareUrlNative(

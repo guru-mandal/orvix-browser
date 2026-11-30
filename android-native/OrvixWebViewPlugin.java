@@ -1,14 +1,17 @@
 package com.mandal.orvix;
 
+import android.Manifest;
 import android.annotation.SuppressLint;
-import android.app.DownloadManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
@@ -22,6 +25,9 @@ import android.util.Base64;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
 import android.webkit.CookieManager;
 import android.webkit.DownloadListener;
 import android.webkit.JavascriptInterface;
@@ -44,9 +50,13 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -67,9 +77,10 @@ import org.json.JSONException;
  * directly below the Orvix top tab strip and URL toolbar so sites that send
  * X-Frame-Options or Cross-Origin-Resource-Policy (YouTube, Google, GitHub, etc.)
  * load natively without ERR_BLOCKED_BY_RESPONSE while keeping all Orvix tabs,
- * bookmarks, native Android DownloadManager (with User-Agent, Referer, Cookie,
- * and blob:/data: bridge support), user-agent, force-dark, and the native-grade
- * In-Built AdBlocker (with first-party script protection & per-site whitelist) active.
+ * bookmarks, Orvix's built-in ForegroundService downloader (with User-Agent,
+ * Referer, Cookie, and blob:/data: bridge support), user-agent, force-dark,
+ * and the native-grade In-Built AdBlocker (with first-party script protection
+ * & per-site whitelist) active.
  */
 @CapacitorPlugin(name = "OrvixWebView")
 public class OrvixWebViewPlugin extends Plugin {
@@ -144,7 +155,7 @@ public class OrvixWebViewPlugin extends Plugin {
     private final Map<String, String> tabCurrentUrls = new ConcurrentHashMap<>();
     private final Map<String, String> tabCurrentHosts = new ConcurrentHashMap<>();
     private final Set<String> incognitoTabs = ConcurrentHashMap.newKeySet();
-    private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService ioExecutor = Executors.newCachedThreadPool();
     private String activeTabId = null;
 
     private volatile boolean adBlockEnabled = true;
@@ -174,11 +185,59 @@ public class OrvixWebViewPlugin extends Plugin {
     private float lastWidth = 360f;
     private float lastHeight = 600f;
     private boolean isContainerVisible = false;
+    private volatile boolean overlayOpen = false;
 
     @Override
     public void load() {
         super.load();
         activeInstance = this;
+    }
+
+    public static boolean handleFullscreenBack() {
+        final OrvixWebViewPlugin instance = activeInstance;
+        if (instance == null || instance.customFullscreenView == null) {
+            return false;
+        }
+        if (instance.getActivity() != null) {
+            instance.getActivity().runOnUiThread(instance::hideCustomFullscreenViewOnUiThread);
+        }
+        return true;
+    }
+
+    public static boolean hasOpenOverlay() {
+        OrvixWebViewPlugin instance = activeInstance;
+        return instance != null && instance.overlayOpen;
+    }
+
+    public static boolean tryActiveWebViewGoBack() {
+        OrvixWebViewPlugin instance = activeInstance;
+        if (instance == null || instance.overlayOpen) {
+            return false;
+        }
+        if (
+            !instance.isContainerVisible ||
+            instance.hostContainer == null ||
+            instance.hostContainer.getVisibility() != View.VISIBLE
+        ) {
+            return false;
+        }
+        String tabId = instance.activeTabId;
+        if (tabId == null) return false;
+        WebView wv = instance.tabWebViews.get(tabId);
+        if (wv != null && wv.canGoBack()) {
+            wv.goBack();
+            return true;
+        }
+        return false;
+    }
+
+    public static boolean dispatchHardwareBack() {
+        OrvixWebViewPlugin instance = activeInstance;
+        if (instance == null || !instance.hasListeners("hardwareBack")) {
+            return false;
+        }
+        instance.notifyListeners("hardwareBack", new JSObject());
+        return true;
     }
 
     public static void dispatchIncomingUrl(String url) {
@@ -197,6 +256,83 @@ public class OrvixWebViewPlugin extends Plugin {
                 payload.put("url", trimmed);
                 instance.notifyListeners("externalUrl", payload);
             }
+        }
+    }
+
+    public static void dispatchDownloadProgress(
+        String id,
+        String url,
+        String filename,
+        String mimetype,
+        String status,
+        long downloadedBytes,
+        long totalBytes,
+        long speedBps,
+        int progress
+    ) {
+        dispatchDownloadProgress(
+            id,
+            url,
+            filename,
+            mimetype,
+            status,
+            downloadedBytes,
+            totalBytes,
+            speedBps,
+            progress,
+            ""
+        );
+    }
+
+    public static void dispatchDownloadProgress(
+        String id,
+        String url,
+        String filename,
+        String mimetype,
+        String status,
+        long downloadedBytes,
+        long totalBytes,
+        long speedBps,
+        int progress,
+        String localUri
+    ) {
+        OrvixWebViewPlugin instance = activeInstance;
+        if (instance == null) return;
+        JSObject payload = new JSObject();
+        payload.put("id", id != null ? id : "");
+        payload.put("url", url != null ? url : "");
+        payload.put("filename", filename != null ? filename : "");
+        payload.put("mimetype", mimetype != null ? mimetype : "");
+        payload.put("status", status != null ? status : "active");
+        payload.put("downloadedBytes", downloadedBytes);
+        payload.put("totalBytes", totalBytes);
+        payload.put("speedBps", speedBps);
+        payload.put("progress", progress);
+        payload.put("localUri", localUri != null ? localUri : "");
+        instance.notifyListeners("downloadProgress", payload);
+    }
+
+    private void ensureNotificationPermissionOnUiThread() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || getActivity() == null) {
+            return;
+        }
+        if (
+            ContextCompat.checkSelfPermission(
+                getContext(),
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            getActivity().runOnUiThread(() -> {
+                try {
+                    ActivityCompat.requestPermissions(
+                        getActivity(),
+                        new String[] { Manifest.permission.POST_NOTIFICATIONS },
+                        9104
+                    );
+                } catch (Exception ignored) {
+                    // Safe fallback if activity is finishing
+                }
+            });
         }
     }
 
@@ -593,12 +729,37 @@ public class OrvixWebViewPlugin extends Plugin {
 
             @Override
             public void onPermissionRequest(final PermissionRequest request) {
-                if (request == null) return;
+                if (request == null || request.getResources() == null) return;
+                final String[] resources = request.getResources();
+                boolean wantsAudio = false;
+                for (String res : resources) {
+                    if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)) {
+                        wantsAudio = true;
+                        break;
+                    }
+                }
+
+                if (wantsAudio) {
+                    MainActivity.requestAudioPermission(granted -> {
+                        if (getActivity() == null) return;
+                        getActivity().runOnUiThread(() -> {
+                            try {
+                                if (granted) {
+                                    request.grant(resources);
+                                } else {
+                                    request.deny();
+                                }
+                            } catch (Exception ignored) {
+                                // Request may have already been canceled by page navigation
+                            }
+                        });
+                    });
+                    return;
+                }
+
                 List<String> granted = new ArrayList<>();
-                for (String res : request.getResources()) {
+                for (String res : resources) {
                     if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res) && allowCamera) {
-                        granted.add(res);
-                    } else if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res) && allowMicrophone) {
                         granted.add(res);
                     } else if (PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID.equals(res)) {
                         granted.add(res);
@@ -640,21 +801,11 @@ public class OrvixWebViewPlugin extends Plugin {
 
             @Override
             public void onHideCustomView() {
-                if (customFullscreenView == null) return;
-                ViewGroup decor = (ViewGroup) getActivity().getWindow().getDecorView();
-                if (fullscreenContainer != null) {
-                    decor.removeView(fullscreenContainer);
-                    fullscreenContainer = null;
-                }
-                customFullscreenView = null;
-                if (customFullscreenCallback != null) {
-                    customFullscreenCallback.onCustomViewHidden();
-                    customFullscreenCallback = null;
-                }
+                hideCustomFullscreenViewOnUiThread();
             }
         });
 
-        // Full native Android DownloadManager integration with User-Agent, Referer, Cookie & blob/data support
+        // Built-in Orvix ForegroundService download listener (User-Agent, Referer, Cookie & blob/data support)
         webView.setDownloadListener(new DownloadListener() {
             @Override
             public void onDownloadStart(
@@ -670,6 +821,7 @@ public class OrvixWebViewPlugin extends Plugin {
                 }
                 enqueueNativeDownload(
                     tabId,
+                    null,
                     url,
                     userAgent,
                     contentDisposition,
@@ -765,6 +917,20 @@ public class OrvixWebViewPlugin extends Plugin {
         return webView;
     }
 
+    private void hideCustomFullscreenViewOnUiThread() {
+        if (customFullscreenView == null || getActivity() == null) return;
+        ViewGroup decor = (ViewGroup) getActivity().getWindow().getDecorView();
+        if (fullscreenContainer != null) {
+            decor.removeView(fullscreenContainer);
+            fullscreenContainer = null;
+        }
+        customFullscreenView = null;
+        if (customFullscreenCallback != null) {
+            customFullscreenCallback.onCustomViewHidden();
+            customFullscreenCallback = null;
+        }
+    }
+
     private void emitContextMenuEvent(
         String tabId,
         String kind,
@@ -817,9 +983,33 @@ public class OrvixWebViewPlugin extends Plugin {
         final String refererUrl,
         final long contentLength
     ) {
+        enqueueNativeDownload(
+            tabId,
+            null,
+            url,
+            userAgent,
+            contentDisposition,
+            mimetype,
+            refererUrl,
+            contentLength
+        );
+    }
+
+    private void enqueueNativeDownload(
+        final String tabId,
+        final String providedDownloadId,
+        final String url,
+        final String userAgent,
+        final String contentDisposition,
+        final String mimetype,
+        final String refererUrl,
+        final long contentLength
+    ) {
         if (url == null || url.trim().isEmpty()) return;
         final String trimmedUrl = url.trim();
         final String lowerUrl = trimmedUrl.toLowerCase(Locale.ROOT);
+
+        ensureNotificationPermissionOnUiThread();
 
         // 1. Handle blob: URLs via WebView JS fetch -> FileReader -> OrvixDownloadBridge
         if (lowerUrl.startsWith("blob:")) {
@@ -858,7 +1048,7 @@ public class OrvixWebViewPlugin extends Plugin {
             return;
         }
 
-        // 3. Handle http:/https: direct downloads via Android's native DownloadManager
+        // 3. Handle http:/https: direct downloads strictly via Orvix's built-in ForegroundService
         if (!lowerUrl.startsWith("http://") && !lowerUrl.startsWith("https://")) {
             try {
                 Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(trimmedUrl));
@@ -870,6 +1060,9 @@ public class OrvixWebViewPlugin extends Plugin {
             return;
         }
 
+        final String downloadId = (providedDownloadId != null && !providedDownloadId.trim().isEmpty())
+            ? providedDownloadId.trim()
+            : "dl-" + System.currentTimeMillis() + "-" + Math.abs(trimmedUrl.hashCode() % 10000);
         final String resolvedMime = resolveMimeType(trimmedUrl, mimetype);
         final String filename = sanitizeFilename(
             URLUtil.guessFileName(trimmedUrl, contentDisposition, resolvedMime)
@@ -878,7 +1071,7 @@ public class OrvixWebViewPlugin extends Plugin {
             ? userAgent.trim()
             : activeUserAgent;
 
-        // Collect session cookies for both the download host and the referring page host (G-Direct / Fast-DL / NexDrive)
+        // Collect session cookies for both the download host and the referring page host
         CookieManager cookieManager = CookieManager.getInstance();
         String cookies = cookieManager.getCookie(trimmedUrl);
         if ((cookies == null || cookies.isEmpty()) && refererUrl != null && !refererUrl.isEmpty()) {
@@ -900,61 +1093,36 @@ public class OrvixWebViewPlugin extends Plugin {
             }
         }
 
+        Intent serviceIntent = new Intent(getContext(), OrvixDownloadService.class);
+        serviceIntent.setAction(OrvixDownloadService.ACTION_START);
+        serviceIntent.putExtra(OrvixDownloadService.EXTRA_ID, downloadId);
+        serviceIntent.putExtra(OrvixDownloadService.EXTRA_URL, trimmedUrl);
+        serviceIntent.putExtra(OrvixDownloadService.EXTRA_FILENAME, filename);
+        serviceIntent.putExtra(OrvixDownloadService.EXTRA_MIME_TYPE, resolvedMime);
+        serviceIntent.putExtra(OrvixDownloadService.EXTRA_USER_AGENT, effectiveUa);
+        serviceIntent.putExtra(OrvixDownloadService.EXTRA_COOKIE, cookies != null ? cookies : "");
+        serviceIntent.putExtra(OrvixDownloadService.EXTRA_REFERER, effectiveReferer);
+        serviceIntent.putExtra(OrvixDownloadService.EXTRA_CONTENT_LENGTH, contentLength);
+
         try {
-            DownloadManager.Request dmRequest = new DownloadManager.Request(Uri.parse(trimmedUrl));
-            dmRequest.setTitle(filename);
-            dmRequest.setDescription("Downloading via Orvix Browser");
-            if (resolvedMime != null && !resolvedMime.isEmpty()) {
-                dmRequest.setMimeType(resolvedMime);
-            }
-            dmRequest.addRequestHeader("User-Agent", effectiveUa);
-            if (cookies != null && !cookies.isEmpty()) {
-                dmRequest.addRequestHeader("Cookie", cookies);
-            }
-            if (!effectiveReferer.isEmpty()) {
-                dmRequest.addRequestHeader("Referer", effectiveReferer);
-            }
-            dmRequest.addRequestHeader("Accept", "*/*");
-            dmRequest.setNotificationVisibility(
-                DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
-            );
-            dmRequest.setAllowedOverMetered(true);
-            dmRequest.setAllowedOverRoaming(true);
-
+            ContextCompat.startForegroundService(getContext(), serviceIntent);
+        } catch (Exception startErr) {
             try {
-                dmRequest.setDestinationInExternalPublicDir(
-                    Environment.DIRECTORY_DOWNLOADS,
-                    filename
-                );
-            } catch (Exception storageFallbackEx) {
-                dmRequest.setDestinationInExternalFilesDir(
-                    getContext(),
-                    Environment.DIRECTORY_DOWNLOADS,
-                    filename
-                );
-            }
-
-            DownloadManager dm = (DownloadManager) getContext().getSystemService(
-                Context.DOWNLOAD_SERVICE
-            );
-            if (dm != null) {
-                dm.enqueue(dmRequest);
-                showNativeToast("Downloading " + filename + "...");
-                emitDownloadEvent(tabId, trimmedUrl, filename, resolvedMime, contentLength, true);
-                return;
-            }
-        } catch (Exception dmError) {
-            // Fallback to system handler if DownloadManager rejects the URI
-            try {
-                Intent fallbackIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(trimmedUrl));
-                fallbackIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                getContext().startActivity(fallbackIntent);
+                getContext().startService(serviceIntent);
             } catch (Exception ignored) {
-                // Safe fallback
+                showNativeToast("Unable to start download service");
             }
         }
 
-        emitDownloadEvent(tabId, trimmedUrl, filename, resolvedMime, contentLength, true);
+        emitDownloadEvent(
+            downloadId,
+            tabId,
+            trimmedUrl,
+            filename,
+            resolvedMime,
+            contentLength,
+            true
+        );
     }
 
     @SuppressWarnings("deprecation")
@@ -987,6 +1155,7 @@ public class OrvixWebViewPlugin extends Plugin {
                 buildFilenameWithExtension(suggestedFilename, resolvedMime)
             );
 
+            Uri savedUri = null;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 ContentResolver resolver = getContext().getContentResolver();
                 ContentValues values = new ContentValues();
@@ -1006,6 +1175,7 @@ public class OrvixWebViewPlugin extends Plugin {
                     ContentValues done = new ContentValues();
                     done.put(MediaStore.MediaColumns.IS_PENDING, 0);
                     resolver.update(itemUri, done, null, null);
+                    savedUri = itemUri;
                 }
             } else {
                 File downloadsDir = Environment.getExternalStoragePublicDirectory(
@@ -1019,24 +1189,27 @@ public class OrvixWebViewPlugin extends Plugin {
                     fos.write(fileBytes);
                     fos.flush();
                 }
-                DownloadManager dm = (DownloadManager) getContext().getSystemService(
-                    Context.DOWNLOAD_SERVICE
-                );
-                if (dm != null) {
-                    dm.addCompletedDownload(
-                        filename,
-                        "Downloaded via Orvix Browser",
-                        true,
-                        resolvedMime,
-                        outFile.getAbsolutePath(),
-                        fileBytes.length,
-                        true
-                    );
-                }
+                savedUri = Uri.fromFile(outFile);
             }
 
+            // Show Orvix Browser's own branded completion notification (no system DownloadManager)
+            Intent notifyIntent = new Intent(getContext(), OrvixDownloadService.class);
+            notifyIntent.setAction(OrvixDownloadService.ACTION_NOTIFY_COMPLETED);
+            notifyIntent.putExtra(OrvixDownloadService.EXTRA_FILENAME, filename);
+            notifyIntent.putExtra(OrvixDownloadService.EXTRA_MIME_TYPE, resolvedMime);
+            if (savedUri != null) {
+                notifyIntent.putExtra(OrvixDownloadService.EXTRA_CONTENT_URI, savedUri.toString());
+            }
+            try {
+                getContext().startService(notifyIntent);
+            } catch (Exception ignored) {
+                // Safe fallback
+            }
+
+            String downloadId = "dl-blob-" + System.currentTimeMillis();
             showNativeToast("Saved to Downloads: " + filename);
             emitDownloadEvent(
+                downloadId,
                 tabId,
                 "downloads://" + filename,
                 filename,
@@ -1044,12 +1217,25 @@ public class OrvixWebViewPlugin extends Plugin {
                 fileBytes.length,
                 true
             );
+            dispatchDownloadProgress(
+                downloadId,
+                "downloads://" + filename,
+                filename,
+                resolvedMime,
+                "completed",
+                fileBytes.length,
+                fileBytes.length,
+                0L,
+                100,
+                savedUri != null ? savedUri.toString() : ""
+            );
         } catch (Exception e) {
             showNativeToast("Failed to save downloaded file");
         }
     }
 
     private void emitDownloadEvent(
+        String downloadId,
         String tabId,
         String url,
         String filename,
@@ -1058,6 +1244,7 @@ public class OrvixWebViewPlugin extends Plugin {
         boolean nativeHandled
     ) {
         JSObject payload = new JSObject();
+        payload.put("id", downloadId != null ? downloadId : "");
         payload.put("tabId", tabId != null ? tabId : "");
         payload.put("url", url != null ? url : "");
         payload.put("filename", filename != null ? filename : "");
@@ -1306,8 +1493,18 @@ public class OrvixWebViewPlugin extends Plugin {
             hostContainer.setVisibility(visible ? View.VISIBLE : View.GONE);
 
             // Strictly load ONLY for newly created WebViews or explicit UI navigations/reloads —
-            // NEVER re-call loadUrl() during live HTTP 301/302 redirect chains!
-            boolean needsLoad = isNewWebView || forceReload || shouldLoad;
+            // NEVER re-call loadUrl() during live HTTP 301/302 redirect chains or when switching back
+            // to an existing tab WebView (calling loadUrl overwrites Chromium's back/forward stack!).
+            String existingUrl = wv.getUrl();
+            String trackedUrl = tabCurrentUrls.get(tabId);
+            boolean alreadyLoadedSameUrl =
+                url != null &&
+                !url.isEmpty() &&
+                (url.equals(existingUrl) || url.equals(trackedUrl));
+            boolean needsLoad =
+                isNewWebView ||
+                forceReload ||
+                (shouldLoad && !alreadyLoadedSameUrl);
             if (url != null && !url.isEmpty() && needsLoad) {
                 recordTabUrl(tabId, url);
                 if (customReferer != null && !customReferer.isEmpty()) {
@@ -1317,6 +1514,14 @@ public class OrvixWebViewPlugin extends Plugin {
                 } else {
                     wv.loadUrl(url);
                 }
+            } else if (!isNewWebView && existingUrl != null && !existingUrl.isEmpty() && !"about:blank".equalsIgnoreCase(existingUrl)) {
+                recordTabUrl(tabId, existingUrl);
+                JSObject payload = new JSObject();
+                payload.put("tabId", tabId);
+                payload.put("url", existingUrl);
+                payload.put("canGoBack", wv.canGoBack());
+                payload.put("canGoForward", wv.canGoForward());
+                notifyListeners("urlUpdated", payload);
             }
             call.resolve();
         });
@@ -1345,6 +1550,12 @@ public class OrvixWebViewPlugin extends Plugin {
             }
             call.resolve();
         });
+    }
+
+    @PluginMethod
+    public void setOverlayOpen(PluginCall call) {
+        overlayOpen = Boolean.TRUE.equals(call.getBoolean("open", false));
+        call.resolve();
     }
 
     @PluginMethod
@@ -1629,6 +1840,7 @@ public class OrvixWebViewPlugin extends Plugin {
 
     @PluginMethod
     public void downloadFile(PluginCall call) {
+        final String id = call.getString("id", "");
         final String url = call.getString("url", "");
         final String filename = call.getString("filename", "");
         final String referer = call.getString(
@@ -1645,6 +1857,7 @@ public class OrvixWebViewPlugin extends Plugin {
             : null;
         enqueueNativeDownload(
             activeTabId,
+            id,
             url,
             activeUserAgent,
             disposition,
@@ -1652,6 +1865,58 @@ public class OrvixWebViewPlugin extends Plugin {
             referer,
             -1
         );
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void pauseDownload(PluginCall call) {
+        final String id = call.getString("id", "");
+        if (id != null && !id.trim().isEmpty()) {
+            Intent intent = new Intent(getContext(), OrvixDownloadService.class);
+            intent.setAction(OrvixDownloadService.ACTION_PAUSE);
+            intent.putExtra(OrvixDownloadService.EXTRA_ID, id.trim());
+            try {
+                getContext().startService(intent);
+            } catch (Exception ignored) {
+                // Safe fallback
+            }
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void resumeDownload(PluginCall call) {
+        final String id = call.getString("id", "");
+        if (id != null && !id.trim().isEmpty()) {
+            Intent intent = new Intent(getContext(), OrvixDownloadService.class);
+            intent.setAction(OrvixDownloadService.ACTION_RESUME);
+            intent.putExtra(OrvixDownloadService.EXTRA_ID, id.trim());
+            try {
+                ContextCompat.startForegroundService(getContext(), intent);
+            } catch (Exception e) {
+                try {
+                    getContext().startService(intent);
+                } catch (Exception ignored) {
+                    // Safe fallback
+                }
+            }
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void cancelDownload(PluginCall call) {
+        final String id = call.getString("id", "");
+        if (id != null && !id.trim().isEmpty()) {
+            Intent intent = new Intent(getContext(), OrvixDownloadService.class);
+            intent.setAction(OrvixDownloadService.ACTION_CANCEL);
+            intent.putExtra(OrvixDownloadService.EXTRA_ID, id.trim());
+            try {
+                getContext().startService(intent);
+            } catch (Exception ignored) {
+                // Safe fallback
+            }
+        }
         call.resolve();
     }
 
@@ -1719,6 +1984,386 @@ public class OrvixWebViewPlugin extends Plugin {
             }
             call.resolve();
         });
+    }
+
+    @PluginMethod
+    public void requestMicrophonePermission(PluginCall call) {
+        MainActivity.requestAudioPermission(granted -> {
+            JSObject result = new JSObject();
+            result.put("granted", granted);
+            call.resolve(result);
+        });
+    }
+
+    @PluginMethod
+    public void startVoiceSearch(PluginCall call) {
+        MainActivity.startNativeVoiceSearch((transcript, error) -> {
+            JSObject result = new JSObject();
+            result.put("transcript", transcript != null ? transcript : "");
+            if (error != null) {
+                result.put("error", error);
+            }
+            call.resolve(result);
+        });
+    }
+
+    /**
+     * Downloads and decodes the image into an Android Bitmap, writes a PNG file to
+     * app cache, and places a FileProvider content:// URI into ClipboardManager via
+     * ClipData.newUri(...) so pasting into WhatsApp, Telegram, or any app pastes the
+     * actual image (never the URL text).
+     */
+    @PluginMethod
+    public void copyImageToClipboard(PluginCall call) {
+        final String imageUrl = call.getString("imageUrl", "");
+        final String referer = call.getString("referer", "");
+        if (imageUrl == null || imageUrl.trim().isEmpty()) {
+            JSObject res = new JSObject();
+            res.put("copied", false);
+            call.resolve(res);
+            return;
+        }
+
+        final String trimmed = imageUrl.trim();
+        ioExecutor.execute(() -> {
+            try {
+                byte[] imageBytes = fetchImageBytes(trimmed, referer);
+                if (imageBytes == null || imageBytes.length == 0) {
+                    resolveBooleanResult(call, "copied", false);
+                    return;
+                }
+
+                Bitmap bitmap = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.length);
+                if (bitmap == null) {
+                    resolveBooleanResult(call, "copied", false);
+                    return;
+                }
+
+                File clipDir = new File(getContext().getCacheDir(), "orvix_clipboard");
+                if (!clipDir.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    clipDir.mkdirs();
+                }
+                File[] oldFiles = clipDir.listFiles();
+                if (oldFiles != null) {
+                    for (File old : oldFiles) {
+                        //noinspection ResultOfMethodCallIgnored
+                        old.delete();
+                    }
+                }
+
+                File outFile = new File(clipDir, "orvix_copied_" + System.currentTimeMillis() + ".png");
+                try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, fos);
+                    fos.flush();
+                } finally {
+                    bitmap.recycle();
+                }
+
+                final Uri imageUri = FileProvider.getUriForFile(
+                    getContext(),
+                    getContext().getPackageName() + ".fileprovider",
+                    outFile
+                );
+
+                if (getActivity() == null) {
+                    resolveBooleanResult(call, "copied", false);
+                    return;
+                }
+
+                getActivity().runOnUiThread(() -> {
+                    try {
+                        ClipboardManager clipboard = (ClipboardManager) getContext().getSystemService(
+                            Context.CLIPBOARD_SERVICE
+                        );
+                        if (clipboard != null) {
+                            ClipData clip = ClipData.newUri(
+                                getContext().getContentResolver(),
+                                "Image",
+                                imageUri
+                            );
+                            clipboard.setPrimaryClip(clip);
+                            resolveBooleanResult(call, "copied", true);
+                            return;
+                        }
+                    } catch (Exception ignored) {
+                        // Fall through
+                    }
+                    resolveBooleanResult(call, "copied", false);
+                });
+            } catch (Exception e) {
+                resolveBooleanResult(call, "copied", false);
+            }
+        });
+    }
+
+    /**
+     * Opens a downloaded file (especially images) cleanly via Intent.ACTION_VIEW with
+     * FileProvider / MediaStore content:// URI and FLAG_GRANT_READ_URI_PERMISSION.
+     */
+    @PluginMethod
+    public void openDownloadedFile(PluginCall call) {
+        final String localUriStr = call.getString("localUri", "");
+        final String filename = call.getString("filename", "");
+        final String providedMime = call.getString("mimeType", "");
+
+        ioExecutor.execute(() -> {
+            try {
+                Uri targetUri = resolveDownloadedContentUri(localUriStr, filename);
+                if (targetUri == null) {
+                    resolveBooleanResult(call, "opened", false);
+                    return;
+                }
+
+                String resolvedMime = resolveOpenMimeType(filename, providedMime, targetUri);
+                final Uri finalUri = targetUri;
+                final String finalMime = resolvedMime;
+
+                if (getActivity() == null) {
+                    resolveBooleanResult(call, "opened", false);
+                    return;
+                }
+
+                getActivity().runOnUiThread(() -> {
+                    boolean launched = launchViewIntent(finalUri, finalMime);
+                    if (!launched && finalMime.startsWith("image/") && !"image/*".equals(finalMime)) {
+                        launched = launchViewIntent(finalUri, "image/*");
+                    }
+                    if (!launched && !"*/*".equals(finalMime)) {
+                        launched = launchViewIntent(finalUri, "*/*");
+                    }
+                    resolveBooleanResult(call, "opened", launched);
+                });
+            } catch (Exception e) {
+                resolveBooleanResult(call, "opened", false);
+            }
+        });
+    }
+
+    private void resolveBooleanResult(PluginCall call, String key, boolean value) {
+        JSObject res = new JSObject();
+        res.put(key, value);
+        call.resolve(res);
+    }
+
+    private boolean launchViewIntent(Uri uri, String mimeType) {
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(uri, mimeType);
+            intent.addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION
+            );
+            getContext().startActivity(intent);
+            return true;
+        } catch (Exception e) {
+            try {
+                Intent intent = new Intent(Intent.ACTION_VIEW);
+                intent.setDataAndType(uri, mimeType);
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                Intent chooser = Intent.createChooser(intent, "Open with");
+                chooser.addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION
+                );
+                getContext().startActivity(chooser);
+                return true;
+            } catch (Exception ignored) {
+                return false;
+            }
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private Uri resolveDownloadedContentUri(String localUriStr, String filename) {
+        // 1. Try stored localUri first (MediaStore content:// or file:// wrapped in FileProvider)
+        if (localUriStr != null && !localUriStr.trim().isEmpty()) {
+            try {
+                Uri parsed = Uri.parse(localUriStr.trim());
+                if ("content".equalsIgnoreCase(parsed.getScheme())) {
+                    return parsed;
+                }
+                if ("file".equalsIgnoreCase(parsed.getScheme()) && parsed.getPath() != null) {
+                    File f = new File(parsed.getPath());
+                    if (f.exists()) {
+                        return FileProvider.getUriForFile(
+                            getContext(),
+                            getContext().getPackageName() + ".fileprovider",
+                            f
+                        );
+                    }
+                }
+            } catch (Exception ignored) {
+                // Fall through to lookup by filename
+            }
+        }
+
+        if (filename == null || filename.trim().isEmpty()) {
+            return null;
+        }
+        String cleanName = sanitizeFilename(filename);
+
+        // 2. Query MediaStore.Downloads by DISPLAY_NAME on Android 10+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            String[] projection = new String[] { MediaStore.Downloads._ID };
+            String selection = MediaStore.MediaColumns.DISPLAY_NAME + " = ?";
+            String[] selectionArgs = new String[] { cleanName };
+            try (
+                Cursor cursor = getContext()
+                    .getContentResolver()
+                    .query(
+                        MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                        projection,
+                        selection,
+                        selectionArgs,
+                        MediaStore.MediaColumns.DATE_ADDED + " DESC"
+                    )
+            ) {
+                if (cursor != null && cursor.moveToFirst()) {
+                    long rowId = cursor.getLong(0);
+                    return Uri.withAppendedPath(
+                        MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                        String.valueOf(rowId)
+                    );
+                }
+            } catch (Exception ignored) {
+                // Fall through to public Downloads directory lookup
+            }
+        }
+
+        // 3. Fallback to Environment.DIRECTORY_DOWNLOADS file wrapped via FileProvider
+        try {
+            File downloadsDir = Environment.getExternalStoragePublicDirectory(
+                Environment.DIRECTORY_DOWNLOADS
+            );
+            if (downloadsDir != null) {
+                File candidate = new File(downloadsDir, cleanName);
+                if (candidate.exists()) {
+                    return FileProvider.getUriForFile(
+                        getContext(),
+                        getContext().getPackageName() + ".fileprovider",
+                        candidate
+                    );
+                }
+            }
+        } catch (Exception ignored) {
+            // Unable to locate file
+        }
+        return null;
+    }
+
+    private String resolveOpenMimeType(String filename, String providedMime, Uri uri) {
+        if (
+            providedMime != null &&
+            !providedMime.trim().isEmpty() &&
+            !"application/octet-stream".equalsIgnoreCase(providedMime.trim())
+        ) {
+            return providedMime.trim();
+        }
+        if (filename != null && !filename.isEmpty()) {
+            String lower = filename.toLowerCase(Locale.ROOT);
+            if (
+                lower.endsWith(".jpg") ||
+                lower.endsWith(".jpeg") ||
+                lower.endsWith(".png") ||
+                lower.endsWith(".gif") ||
+                lower.endsWith(".webp") ||
+                lower.endsWith(".bmp") ||
+                lower.endsWith(".avif")
+            ) {
+                return "image/*";
+            }
+            int dot = lower.lastIndexOf('.');
+            if (dot >= 0 && dot < lower.length() - 1) {
+                String ext = lower.substring(dot + 1);
+                String guessed = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+                if (guessed != null && !guessed.isEmpty()) {
+                    return guessed;
+                }
+            }
+        }
+        try {
+            String crType = getContext().getContentResolver().getType(uri);
+            if (crType != null && !crType.isEmpty()) {
+                return crType;
+            }
+        } catch (Exception ignored) {
+            // Fallback below
+        }
+        return "*/*";
+    }
+
+    private byte[] fetchImageBytes(String imageUrl, String referer) throws Exception {
+        if (imageUrl.regionMatches(true, 0, "data:", 0, 5)) {
+            int commaIdx = imageUrl.indexOf(',');
+            if (commaIdx < 0) return null;
+            String base64Part = imageUrl.substring(commaIdx + 1);
+            return Base64.decode(base64Part, Base64.DEFAULT);
+        }
+
+        if (!imageUrl.regionMatches(true, 0, "http://", 0, 7) &&
+            !imageUrl.regionMatches(true, 0, "https://", 0, 8)) {
+            return null;
+        }
+
+        String currentUrl = imageUrl;
+        for (int hops = 0; hops < 6; hops++) {
+            HttpURLConnection conn = (HttpURLConnection) new URL(currentUrl).openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(20000);
+            conn.setRequestMethod("GET");
+            if (activeUserAgent != null && !activeUserAgent.isEmpty()) {
+                conn.setRequestProperty("User-Agent", activeUserAgent);
+            }
+            String cookies = CookieManager.getInstance().getCookie(currentUrl);
+            if (cookies != null && !cookies.isEmpty()) {
+                conn.setRequestProperty("Cookie", cookies);
+            }
+            if (referer != null && !referer.trim().isEmpty()) {
+                conn.setRequestProperty("Referer", referer.trim());
+            }
+            conn.setRequestProperty("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8");
+
+            int status = conn.getResponseCode();
+            if (
+                status == HttpURLConnection.HTTP_MOVED_PERM ||
+                status == HttpURLConnection.HTTP_MOVED_TEMP ||
+                status == HttpURLConnection.HTTP_SEE_OTHER ||
+                status == 307 ||
+                status == 308
+            ) {
+                String location = conn.getHeaderField("Location");
+                conn.disconnect();
+                if (location == null || location.trim().isEmpty()) return null;
+                currentUrl = new URL(new URL(currentUrl), location.trim()).toString();
+                continue;
+            }
+
+            if (status < 200 || status >= 300) {
+                conn.disconnect();
+                return null;
+            }
+
+            try (
+                InputStream in = conn.getInputStream();
+                ByteArrayOutputStream baos = new ByteArrayOutputStream()
+            ) {
+                byte[] buf = new byte[16 * 1024];
+                int n;
+                int total = 0;
+                int maxBytes = 20 * 1024 * 1024; // 20 MB safety cap
+                while ((n = in.read(buf)) != -1) {
+                    total += n;
+                    if (total > maxBytes) {
+                        return null;
+                    }
+                    baos.write(buf, 0, n);
+                }
+                return baos.toByteArray();
+            } finally {
+                conn.disconnect();
+            }
+        }
+        return null;
     }
 
     @Override
