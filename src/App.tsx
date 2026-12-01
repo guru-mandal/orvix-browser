@@ -2552,27 +2552,17 @@ export default function App() {
           isIncognito={activeTab.isIncognito}
           showSpeedDial={settings.showSpeedDialOnNewTab}
           shortcuts={shortcuts}
+          searchEngineId={settings.searchEngine}
+          bookmarks={bookmarks}
+          history={history}
           onNavigate={navigateActiveTab}
           onOpenAddShortcut={() => setActiveSheet('add-shortcut')}
           onToggleIncognito={handleToggleIncognito}
-          onFocusSearch={() => {
-            const input = document.querySelector<HTMLInputElement>(
-              'header input[aria-label="Search Google or type URL"]'
-            );
-            input?.focus();
-          }}
           onTriggerVoiceSearch={() => {
             const voiceBtn = document.querySelector<HTMLButtonElement>(
               'header button[title="Voice search"]'
             );
-            if (voiceBtn) {
-              voiceBtn.click();
-            } else {
-              const input = document.querySelector<HTMLInputElement>(
-                'header input[aria-label="Search Google or type URL"]'
-              );
-              input?.focus();
-            }
+            voiceBtn?.click();
           }}
         />
       ) : activeTab ? (
