@@ -27,6 +27,7 @@ import android.util.Base64;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import androidx.core.app.ActivityCompat;
@@ -386,6 +387,16 @@ public class OrvixWebViewPlugin extends Plugin {
     private View customFullscreenView;
     private WebChromeClient.CustomViewCallback customFullscreenCallback;
 
+    private static final long USER_GESTURE_WINDOW_MS = 1100L;
+    private static final Pattern SUSPICIOUS_REDIRECT_URL_PATTERN = Pattern.compile(
+        "([?&](clickid|subid|sub_id|aff_id|zoneid|bannerid|popunder|interstitial|pubid|offer_id)=|/(popunder|clickunder|redirect-offer|download-apk-free|android-update\\.apk|flash-player-update|cleaner-pro\\.apk|claim-prize|lucky-winner|spin-to-win)\\b)",
+        Pattern.CASE_INSENSITIVE
+    );
+    private static final Pattern SUSPICIOUS_HOST_KEYWORD_PATTERN = Pattern.compile(
+        "(^|\\.)(popunder|clickunder|popads|popcash|adserver|adclick|adtrack|betting-promo|casino-bonus|fake-update|apk-installer|scam-alert|trk\\d*|clk\\d*)[.-]",
+        Pattern.CASE_INSENSITIVE
+    );
+
     private final Map<String, WebView> tabWebViews = new HashMap<>();
     private final Map<String, String> tabCurrentUrls = new ConcurrentHashMap<>();
     private final Map<String, String> tabCurrentHosts = new ConcurrentHashMap<>();
@@ -394,6 +405,8 @@ public class OrvixWebViewPlugin extends Plugin {
     private final Map<String, Boolean> tabDesktopModes = new ConcurrentHashMap<>();
     private final Map<String, Set<String>> tabSniffedVideos = new ConcurrentHashMap<>();
     private final Map<String, Map<String, String>> tabSniffedTitles = new ConcurrentHashMap<>();
+    private final Map<String, Long> tabLastUserTouchAt = new ConcurrentHashMap<>();
+    private final Map<String, Integer> tabNavigationSeq = new ConcurrentHashMap<>();
     private final Set<String> incognitoTabs = ConcurrentHashMap.newKeySet();
     private final OrvixStreamProxy streamProxy = new OrvixStreamProxy();
     private final ExecutorService ioExecutor = Executors.newCachedThreadPool();
@@ -644,7 +657,7 @@ public class OrvixWebViewPlugin extends Plugin {
         }
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
+    @SuppressLint({"SetJavaScriptEnabled", "ClickableViewAccessibility"})
     private WebView createTabWebViewOnUiThread(final String tabId, final boolean isIncognito) {
         WebView webView = new WebView(getContext());
         webView.setLayoutParams(
@@ -668,9 +681,9 @@ public class OrvixWebViewPlugin extends Plugin {
         settings.setAllowFileAccess(true);
         settings.setAllowContentAccess(true);
         // Enable multi-window routing so popup/window.open requests are inspected in
-        // WebChromeClient.onCreateWindow without overwriting the active main WebView.
+        // WebChromeClient.onCreateWindow (which strictly enforces recent user gesture + ad/scam checks).
         settings.setSupportMultipleWindows(true);
-        settings.setJavaScriptCanOpenWindowsAutomatically(!(adBlockEnabled && blockPopups));
+        settings.setJavaScriptCanOpenWindowsAutomatically(true);
         settings.setUserAgentString(resolveUserAgentForTab(tabId));
         if (isIncognito) {
             settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
@@ -682,6 +695,18 @@ public class OrvixWebViewPlugin extends Plugin {
         CookieManager cookieManager = CookieManager.getInstance();
         cookieManager.setAcceptCookie(!isIncognito);
         cookieManager.setAcceptThirdPartyCookies(webView, !isIncognito);
+
+        // Track genuine user touches per tab (within ~1000ms) so legitimate user-clicked download
+        // buttons and multi-step pages open smoothly while background popups/redirects stay blocked.
+        webView.setOnTouchListener((v, event) -> {
+            if (event != null) {
+                int action = event.getActionMasked();
+                if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_UP) {
+                    tabLastUserTouchAt.put(tabId, System.currentTimeMillis());
+                }
+            }
+            return false;
+        });
 
         // Attach JS bridges for blob:/data: downloads and live video stream sniffing
         webView.addJavascriptInterface(new OrvixDownloadBridge(tabId), "OrvixDownloadBridge");
@@ -745,11 +770,32 @@ public class OrvixWebViewPlugin extends Plugin {
                     ? uri.getScheme().toLowerCase(Locale.ROOT)
                     : "";
                 String urlStr = uri.toString();
+                String pageHost = tabCurrentHosts.get(tabId);
+                boolean pageWhitelisted =
+                    pageHost != null && isHostInSet(pageHost, whitelistedDomains);
+                boolean userInitiated = hasRecentUserGesture(tabId, request.hasGesture());
 
-                // Always return false for http:// and https:// URLs so WebView follows the full
-                // 301/302 redirect chain (e.g., fast-dl.one -> nexdrive.you -> final file stream)
-                // naturally without cancelling navigation or snapping the URL bar back.
+                // For http:// and https:// URLs: block only known ad/popunder/scam domains and
+                // unrequested background Play Store redirects, while returning false for all
+                // legitimate navigations so 301/302 download redirect chains follow naturally.
                 if ("http".equals(scheme) || "https".equals(scheme)) {
+                    if (adBlockEnabled && !pageWhitelisted) {
+                        if (isAdOrPopunderUrl(urlStr, pageHost)) {
+                            emitShieldBlocked(tabId, "redirect", urlStr);
+                            return true;
+                        }
+                        if (!userInitiated && isPlayStoreOrAppStoreUrl(urlStr)) {
+                            String targetHost = uri.getHost();
+                            boolean sameSite =
+                                targetHost != null &&
+                                pageHost != null &&
+                                isSameSiteHost(targetHost, pageHost);
+                            if (!sameSite) {
+                                emitShieldBlocked(tabId, "redirect", urlStr);
+                                return true;
+                            }
+                        }
+                    }
                     return false;
                 }
 
@@ -767,7 +813,14 @@ public class OrvixWebViewPlugin extends Plugin {
                     return true;
                 }
 
-                // Dispatch non-HTTP external schemes (tg://, upi://, intent://, mailto:, tel:, whatsapp://, magnet:)
+                // Block forced App Store / Play Store / UPI / intent redirects that occur without
+                // an explicit user tap, while allowing genuine user-tapped external links.
+                if (adBlockEnabled && !pageWhitelisted && !userInitiated) {
+                    emitShieldBlocked(tabId, "redirect", urlStr);
+                    return true;
+                }
+
+                // Dispatch user-initiated non-HTTP external schemes (tg://, upi://, intent://, mailto:, tel:, whatsapp://, magnet:)
                 try {
                     Intent intent = "intent".equals(scheme)
                         ? Intent.parseUri(urlStr, Intent.URI_INTENT_SCHEME)
@@ -786,6 +839,7 @@ public class OrvixWebViewPlugin extends Plugin {
                 if (url == null || url.isEmpty() || "about:blank".equalsIgnoreCase(url)) {
                     return;
                 }
+                tabNavigationSeq.put(tabId, tabNavigationSeq.getOrDefault(tabId, 0) + 1);
                 String prevUrl = tabCurrentUrls.get(tabId);
                 if (prevUrl != null && !prevUrl.equals(url)) {
                     String prevHost = tabCurrentHosts.get(tabId);
@@ -864,19 +918,16 @@ public class OrvixWebViewPlugin extends Plugin {
                 final String currentRefererUrl = tabCurrentUrls.get(tabId);
                 final boolean pageWhitelisted =
                     pageHost != null && isHostInSet(pageHost, whitelistedDomains);
+                final boolean userInitiated = hasRecentUserGesture(tabId, isUserGesture);
+                final int navSeqAtOpen = tabNavigationSeq.getOrDefault(tabId, 0);
 
-                // Immediately reject background / non-gesture popups when AdBlocker is ON
-                if (!isUserGesture && adBlockEnabled && blockPopups && !pageWhitelisted) {
+                // Immediately reject automatic background / non-gesture popups when AdBlocker is ON
+                if (!userInitiated && adBlockEnabled && blockPopups && !pageWhitelisted) {
                     emitShieldBlocked(tabId, "redirect", "popup-window");
                     return false;
                 }
 
                 // Capture the exact anchor href the user touched (if any) before async transport fires.
-                // On sites like getmodsapk.com, clicking Download fires BOTH:
-                //   (A) window.open('https://hai8g.com/...') -> onCreateWindow
-                //   (B) main WebView navigation to getmodsapk.com/.../download/
-                // We NEVER load third-party popup requests into the active main WebView so action (B)
-                // is never overwritten.
                 String touchedAnchorHref = null;
                 try {
                     WebView.HitTestResult hit = view.getHitTestResult();
@@ -892,9 +943,11 @@ public class OrvixWebViewPlugin extends Plugin {
                 }
                 final String hitAnchorUrl = touchedAnchorHref != null ? touchedAnchorHref.trim() : "";
 
-                // Route resultMsg to a headless dummy WebView strictly to inspect the target URL:
+                // Route resultMsg to a headless inspector WebView to evaluate the destination URL:
                 // - Direct binary downloads (.apk/.zip/.mkv/etc.) or blob:/data: -> Orvix downloader
-                // - Third-party popup ads (e.g., hai8g.com) -> silently discarded & dummy destroyed
+                // - Known ad/popunder/betting/casino/adult/scam URLs -> silently discarded
+                // - Legitimate user-initiated links/buttons (including cross-domain download &
+                //   countdown/verification pages) -> loaded cleanly in the active tab
                 final WebView transportWebView = new WebView(getContext());
                 final boolean[] destroyed = new boolean[] { false };
                 final Runnable cleanupTransport = new Runnable() {
@@ -946,7 +999,25 @@ public class OrvixWebViewPlugin extends Plugin {
                             }
 
                             if (lower.startsWith("http://") || lower.startsWith("https://")) {
-                                // 1. Direct binary file download (.apk, .zip, .mkv, .mp4, etc.) ->
+                                Uri parsed = Uri.parse(trimmed);
+                                String targetHost = parsed.getHost();
+                                boolean sameSite =
+                                    targetHost != null &&
+                                    pageHost != null &&
+                                    isSameSiteHost(targetHost, pageHost);
+                                boolean knownAdOrPopunder = isAdOrPopunderUrl(trimmed, pageHost);
+                                boolean matchesTouchedAnchor =
+                                    !hitAnchorUrl.isEmpty() && hitAnchorUrl.equalsIgnoreCase(trimmed);
+                                boolean parentAlreadyNavigated =
+                                    tabNavigationSeq.getOrDefault(tabId, 0) != navSeqAtOpen;
+
+                                // 1. Block known ad networks, popunder trackers, betting/casino/adult/scam URLs
+                                if (adBlockEnabled && !pageWhitelisted && knownAdOrPopunder) {
+                                    emitShieldBlocked(tabId, "redirect", trimmed);
+                                    return;
+                                }
+
+                                // 2. Direct binary file download (.apk, .zip, .mkv, .mp4, etc.) ->
                                 //    hand off to Orvix's built-in downloader without touching active WebView
                                 if (isDirectDownloadUrl(trimmed)) {
                                     enqueueNativeDownload(
@@ -961,43 +1032,33 @@ public class OrvixWebViewPlugin extends Plugin {
                                     return;
                                 }
 
-                                Uri parsed = Uri.parse(trimmed);
-                                String targetHost = parsed.getHost();
-                                boolean sameSite =
-                                    targetHost != null &&
-                                    pageHost != null &&
-                                    isSameSiteHost(targetHost, pageHost);
-                                boolean knownAdOrScam =
-                                    (targetHost != null &&
-                                        !sameSite &&
-                                        (isHostInSet(targetHost, blockedDomains) ||
-                                            isHostInSet(targetHost, redirectDomains))) ||
-                                    matchesUrlToken(trimmed);
-                                boolean matchesTouchedAnchor =
-                                    !hitAnchorUrl.isEmpty() && hitAnchorUrl.equalsIgnoreCase(trimmed);
-
-                                // 2. Cromite-style popup blocking:
-                                //    Silently discard ALL third-party popup windows (like hai8g.com)
-                                //    and any known ad/scam popup without ever calling view.loadUrl().
-                                if (adBlockEnabled && !pageWhitelisted) {
-                                    if (!sameSite || knownAdOrScam) {
-                                        emitShieldBlocked(tabId, "redirect", trimmed);
-                                        return;
-                                    }
-                                    // For same-site targets, ONLY follow an explicit user-tapped
-                                    // same-site <a target="_blank"> link; discard simultaneous JS popups
-                                    if (!matchesTouchedAnchor) {
-                                        emitShieldBlocked(tabId, "redirect", trimmed);
-                                        return;
-                                    }
-                                } else {
-                                    // Even when AdBlocker is OFF or site is whitelisted, never let a
-                                    // non-anchor third-party popup overwrite a simultaneous main navigation
-                                    if (!sameSite && !matchesTouchedAnchor) {
-                                        return;
-                                    }
+                                // 3. Block forced Play Store / App Store popups that weren't an explicit anchor tap
+                                if (
+                                    adBlockEnabled &&
+                                    !pageWhitelisted &&
+                                    !sameSite &&
+                                    !matchesTouchedAnchor &&
+                                    isPlayStoreOrAppStoreUrl(trimmed)
+                                ) {
+                                    emitShieldBlocked(tabId, "redirect", trimmed);
+                                    return;
                                 }
 
+                                // 4. Dual-action protection: if the user's tap ALREADY triggered a
+                                //    real navigation in the main tab (e.g., Download button navigating
+                                //    main tab + script firing a secondary cross-domain popunder),
+                                //    silently discard the secondary popup so the main download page
+                                //    is never overwritten.
+                                if (!sameSite && !matchesTouchedAnchor && parentAlreadyNavigated) {
+                                    if (adBlockEnabled && !pageWhitelisted) {
+                                        emitShieldBlocked(tabId, "redirect", trimmed);
+                                    }
+                                    return;
+                                }
+
+                                // 5. Allow legitimate user-initiated target="_blank" links & window.open
+                                //    download/countdown/verification pages (same-site or cross-domain)
+                                //    to load smoothly in the current tab just like Chrome.
                                 if (currentRefererUrl != null && !currentRefererUrl.isEmpty()) {
                                     Map<String, String> headers = new HashMap<>();
                                     headers.put("Referer", currentRefererUrl);
@@ -1006,8 +1067,15 @@ public class OrvixWebViewPlugin extends Plugin {
                                     view.loadUrl(trimmed);
                                 }
                             } else {
-                                // Block external intent schemes launched from background/third-party popups
-                                if (adBlockEnabled && !pageWhitelisted && hitAnchorUrl.isEmpty()) {
+                                // Block forced intent:// / market:// / external app redirects unless
+                                // explicitly triggered by a user tap on a matching link
+                                if (
+                                    adBlockEnabled &&
+                                    !pageWhitelisted &&
+                                    (!userInitiated ||
+                                        (hitAnchorUrl.isEmpty() &&
+                                            (lower.startsWith("intent:") || lower.startsWith("market:"))))
+                                ) {
                                     emitShieldBlocked(tabId, "redirect", trimmed);
                                     return;
                                 }
@@ -2904,6 +2972,51 @@ public class OrvixWebViewPlugin extends Plugin {
         }
     }
 
+    private boolean hasRecentUserGesture(String tabId, boolean webViewGesture) {
+        if (webViewGesture) return true;
+        if (tabId == null) return false;
+        Long lastTouch = tabLastUserTouchAt.get(tabId);
+        return lastTouch != null && (System.currentTimeMillis() - lastTouch) <= USER_GESTURE_WINDOW_MS;
+    }
+
+    private boolean isAdOrPopunderUrl(String url, String pageHost) {
+        if (url == null || url.trim().isEmpty()) return false;
+        try {
+            Uri parsed = Uri.parse(url.trim());
+            String targetHost = parsed.getHost();
+            if (targetHost != null && pageHost != null && isSameSiteHost(targetHost, pageHost)) {
+                return false;
+            }
+            if (
+                targetHost != null &&
+                (isHostInSet(targetHost, blockedDomains) ||
+                    isHostInSet(targetHost, redirectDomains) ||
+                    SUSPICIOUS_HOST_KEYWORD_PATTERN.matcher(targetHost).find())
+            ) {
+                return true;
+            }
+            if (matchesUrlToken(url)) {
+                return true;
+            }
+            if (SUSPICIOUS_REDIRECT_URL_PATTERN.matcher(url).find()) {
+                return true;
+            }
+        } catch (Exception ignored) {
+            return false;
+        }
+        return false;
+    }
+
+    private static boolean isPlayStoreOrAppStoreUrl(String url) {
+        if (url == null || url.isEmpty()) return false;
+        String lower = url.toLowerCase(Locale.ROOT);
+        return (
+            lower.contains("play.google.com/store/apps") ||
+            lower.contains("market.android.com/") ||
+            lower.contains("apps.apple.com/")
+        );
+    }
+
     private boolean matchesUrlToken(String url) {
         if (url == null || url.isEmpty() || urlTokens.isEmpty()) return false;
         String lower = url.toLowerCase(Locale.ROOT);
@@ -3141,6 +3254,8 @@ public class OrvixWebViewPlugin extends Plugin {
         tabDesktopModes.remove(tabId);
         tabSniffedVideos.remove(tabId);
         tabSniffedTitles.remove(tabId);
+        tabLastUserTouchAt.remove(tabId);
+        tabNavigationSeq.remove(tabId);
         boolean wasIncognito = incognitoTabs.remove(tabId);
         if (wv != null) {
             wv.stopLoading();
@@ -3452,9 +3567,10 @@ public class OrvixWebViewPlugin extends Plugin {
                 String tid = entry.getKey();
                 WebView wv = entry.getValue();
                 // Keep multi-window routing active so WebChromeClient.onCreateWindow inspects
-                // and silently discards third-party ad popups without overwriting the main WebView
+                // popups with strict recent-gesture & ad/scam filtering while allowing legitimate
+                // user-clicked download links and multi-step pages.
                 wv.getSettings().setSupportMultipleWindows(true);
-                wv.getSettings().setJavaScriptCanOpenWindowsAutomatically(!(adBlockEnabled && blockPopups));
+                wv.getSettings().setJavaScriptCanOpenWindowsAutomatically(true);
                 injectActiveScripts(tid, wv);
             }
             call.resolve();
@@ -4208,6 +4324,8 @@ public class OrvixWebViewPlugin extends Plugin {
                 tabDesktopModes.clear();
                 tabSniffedVideos.clear();
                 tabSniffedTitles.clear();
+                tabLastUserTouchAt.clear();
+                tabNavigationSeq.clear();
                 incognitoTabs.clear();
             });
         }

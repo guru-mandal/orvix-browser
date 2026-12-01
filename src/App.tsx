@@ -151,8 +151,9 @@ export default function App() {
     lastResetAt: Date.now(),
   });
 
-  const [tabs, setTabs] = useState<BrowserTab[]>(() => [createTab(false)]);
+  const [tabs, setTabs] = useState<BrowserTab[]>(() => []);
   const [activeTabId, setActiveTabId] = useState<string>(() => '');
+  const [homeIncognitoMode, setHomeIncognitoMode] = useState<boolean>(false);
   const [activeSheet, setActiveSheet] = useState<ActiveSheet>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
@@ -204,6 +205,8 @@ export default function App() {
     return tabs.find((t) => t.id === activeTabId) || tabs[0];
   }, [tabs, activeTabId]);
 
+  const effectiveIncognito = activeTab ? activeTab.isIncognito : homeIncognitoMode;
+
   useEffect(() => {
     if (!activeTabId && tabs[0]) {
       setActiveTabId(tabs[0].id);
@@ -229,7 +232,7 @@ export default function App() {
 
       if (data.tabs && data.tabs.length > 0) {
         const sanitized = data.tabs
-          .filter((t) => !t.isIncognito)
+          .filter((t) => !t.isIncognito && (Boolean(t.url) || t.isPinned))
           .map((t) => ({
             ...t,
             isLoading: false,
@@ -259,14 +262,14 @@ export default function App() {
 
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) {
-      const color = activeTab?.isIncognito
+      const color = effectiveIncognito
         ? '#0C0818'
         : settings.theme === 'dark'
         ? '#000000'
         : '#E2E8F0';
       metaTheme.setAttribute('content', color);
     }
-  }, [settings.theme, activeTab?.isIncognito]);
+  }, [settings.theme, effectiveIncognito]);
 
   // Persist & sync settings with Capacitor native WebView hooks
   useEffect(() => {
@@ -345,6 +348,7 @@ export default function App() {
   const wipeAllIncognitoSessions = useCallback(() => {
     const currentTabs = tabsRef.current;
     const hasIncognito = currentTabs.some((t) => t.isIncognito);
+    setHomeIncognitoMode(false);
     if (!hasIncognito) return;
 
     const regularOnly = currentTabs.filter((t) => !t.isIncognito);
@@ -359,9 +363,8 @@ export default function App() {
         regularOnly.some((t) => t.id === prevId) ? prevId : regularOnly[0].id
       );
     } else {
-      const freshRegular = createTab(false);
-      setTabs([freshRegular]);
-      setActiveTabId(freshRegular.id);
+      setTabs([]);
+      setActiveTabId('');
     }
   }, []);
 
@@ -458,7 +461,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (activeTab && activeTab.url === '') {
+    if (!activeTab || activeTab.url === '') {
       void checkClipboardForUrl();
     }
   }, [activeTab?.id, activeTab?.url, checkClipboardForUrl]);
@@ -1188,7 +1191,6 @@ export default function App() {
 
   const navigateActiveTab = useCallback(
     (rawInput: string) => {
-      if (!activeTab) return;
       const resolvedUrl = resolveInputToUrl(rawInput, settings.searchEngine);
       if (!resolvedUrl) return;
 
@@ -1229,13 +1231,15 @@ export default function App() {
             ...prev,
             adsBlocked: prev.adsBlocked + 1,
           }));
-          setTabs((prev) =>
-            prev.map((t) =>
-              t.id === activeTab.id
-                ? { ...t, pageBlockedCount: (t.pageBlockedCount ?? 0) + 1 }
-                : t
-            )
-          );
+          if (activeTab) {
+            setTabs((prev) =>
+              prev.map((t) =>
+                t.id === activeTab.id
+                  ? { ...t, pageBlockedCount: (t.pageBlockedCount ?? 0) + 1 }
+                  : t
+              )
+            );
+          }
           showToast(
             blockReason === 'redirect'
               ? 'Blocked redirect'
@@ -1253,6 +1257,26 @@ export default function App() {
 
       const title = deriveTitleFromUrl(targetUrl);
       const now = Date.now();
+
+      // If starting from the Home Screen with zero open tabs, create the first tab on demand
+      if (!activeTab) {
+        const nextTab: BrowserTab = {
+          ...createTab(effectiveIncognito, targetUrl),
+          title,
+          lastVisitedAt: now,
+          lastActiveAt: now,
+        };
+        setTabs([nextTab]);
+        setActiveTabId(nextTab.id);
+        recordHistoryVisit(targetUrl, title, nextTab.isIncognito);
+        if (
+          !isInternalBrowserUrl(targetUrl) &&
+          !isDomainWhitelisted(targetUrl, settings.whitelistedDomains)
+        ) {
+          recordShieldHit(targetUrl, nextTab.id);
+        }
+        return;
+      }
 
       setTabs((prev) =>
         prev.map((tab) => {
@@ -1284,6 +1308,7 @@ export default function App() {
     },
     [
       activeTab,
+      effectiveIncognito,
       settings.searchEngine,
       settings.httpsOnlyMode,
       settings.adBlockEnabled,
@@ -1347,7 +1372,7 @@ export default function App() {
       const targetIncognito =
         typeof forceIncognito === 'boolean'
           ? forceIncognito
-          : activeTab?.isIncognito ?? false;
+          : effectiveIncognito;
 
       const launchTab = () => {
         const nextTab = createTab(targetIncognito, url);
@@ -1365,7 +1390,7 @@ export default function App() {
         }
       };
 
-      if (targetIncognito && !activeTab?.isIncognito) {
+      if (targetIncognito && !effectiveIncognito) {
         requirePinIfLocked(
           'Unlock Incognito Mode',
           'Enter your 4-digit PIN to open this link in an Incognito tab.',
@@ -1377,7 +1402,7 @@ export default function App() {
       launchTab();
     },
     [
-      activeTab?.isIncognito,
+      effectiveIncognito,
       settings.httpsOnlyMode,
       settings.adBlockEnabled,
       settings.customBlockedDomains,
@@ -1481,9 +1506,9 @@ export default function App() {
       setTabs((prev) => {
         const remaining = prev.filter((t) => t.id !== id);
         if (remaining.length === 0) {
-          const fresh = createTab(false);
-          setActiveTabId(fresh.id);
-          return [fresh];
+          setActiveTabId('');
+          setHomeIncognitoMode(false);
+          return [];
         }
         if (activeTabId === id) {
           const closedIndex = prev.findIndex((t) => t.id === id);
@@ -1784,7 +1809,7 @@ export default function App() {
         }
       };
 
-      if (incognito && !activeTab?.isIncognito) {
+      if (incognito && !effectiveIncognito) {
         requirePinIfLocked(
           'Unlock Incognito Mode',
           'Enter your 4-digit PIN to open an Incognito tab.',
@@ -1795,16 +1820,16 @@ export default function App() {
 
       openTab();
     },
-    [activeTab?.isIncognito, requirePinIfLocked, showToast]
+    [effectiveIncognito, requirePinIfLocked, showToast]
   );
 
   const handleToggleIncognito = useCallback(() => {
-    if (!activeTab) return;
-    if (activeTab.isIncognito) {
+    if (effectiveIncognito) {
       const closedIncognitoIds = tabs
         .filter((t) => t.isIncognito)
         .map((t) => t.id);
 
+      setHomeIncognitoMode(false);
       setTabs((prev) => {
         const remainingRegular = prev.filter((t) => !t.isIncognito);
         if (remainingRegular.length > 0) {
@@ -1817,9 +1842,8 @@ export default function App() {
           setActiveTabId(mostRecentRegular.id);
           return remainingRegular;
         }
-        const fresh = createTab(false);
-        setActiveTabId(fresh.id);
-        return [fresh];
+        setActiveTabId('');
+        return [];
       });
 
       if (closedIncognitoIds.length > 0) {
@@ -1845,6 +1869,8 @@ export default function App() {
         const existingIncognito = tabs.find((t) => t.isIncognito);
         if (existingIncognito) {
           setActiveTabId(existingIncognito.id);
+        } else if (tabs.length === 0) {
+          setHomeIncognitoMode(true);
         } else {
           const fresh = createTab(true);
           setTabs((prev) => [...prev, fresh]);
@@ -1860,7 +1886,7 @@ export default function App() {
         enterIncognito
       );
     }
-  }, [activeTab, tabs, requirePinIfLocked, showToast]);
+  }, [effectiveIncognito, tabs, requirePinIfLocked, showToast]);
 
   const handleTogglePinTab = useCallback(
     (id: string) => {
@@ -1874,6 +1900,22 @@ export default function App() {
     },
     [tabs, showToast]
   );
+
+  const handleReorderTabs = useCallback((sourceId: string, targetId: string) => {
+    if (!sourceId || !targetId || sourceId === targetId) return;
+    setTabs((prev) => {
+      const fromIdx = prev.findIndex((t) => t.id === sourceId);
+      const toIdx = prev.findIndex((t) => t.id === targetId);
+      if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return prev;
+      if (Boolean(prev[fromIdx].isPinned) !== Boolean(prev[toIdx].isPinned)) {
+        return prev;
+      }
+      const next = [...prev];
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, moved);
+      return next;
+    });
+  }, []);
 
   const handleOpenDownloadsTab = useCallback(() => {
     setActiveSheet(null);
@@ -1901,9 +1943,9 @@ export default function App() {
       setTabs((prev) => {
         const remaining = prev.filter((t) => t.isIncognito !== incognitoOnly);
         if (remaining.length === 0) {
-          const fresh = createTab(false);
-          setActiveTabId(fresh.id);
-          return [fresh];
+          setActiveTabId('');
+          setHomeIncognitoMode(false);
+          return [];
         }
         if (!remaining.some((t) => t.id === activeTabId)) {
           setActiveTabId(remaining[0].id);
@@ -1911,6 +1953,7 @@ export default function App() {
         return remaining;
       });
       if (incognitoOnly) {
+        setHomeIncognitoMode(false);
         void closeAllNativeIncognitoTabs();
         void clearBrowserCookiesAndCache({ cookies: true, cache: true });
         showToast('Closed incognito tabs & wiped session');
@@ -2486,70 +2529,68 @@ export default function App() {
   return (
     <div
       className={`h-dvh w-full flex flex-col overflow-hidden transition-colors duration-200 ${
-        activeTab?.isIncognito
+        effectiveIncognito
           ? 'bg-[#140E24] text-violet-50'
           : 'bg-[#F8FAFC] dark:bg-[#121516] text-slate-900 dark:text-[#E8EAED]'
       }`}
     >
       {/* Row 1: Pitch-Black Chrome/Kiwi Top Tab Strip */}
-      {activeTab && (
-        <TabStrip
-          tabs={tabs}
-          activeTabId={activeTab.id}
-          isIncognito={activeTab.isIncognito}
-          onSelectTab={handleSelectTab}
-          onCloseTab={handleCloseTab}
-          onTogglePinTab={handleTogglePinTab}
-          onNewTab={() => handleNewTab(activeTab.isIncognito)}
-        />
-      )}
+      <TabStrip
+        tabs={tabs}
+        activeTabId={activeTab?.id ?? ''}
+        isIncognito={effectiveIncognito}
+        onSelectTab={handleSelectTab}
+        onCloseTab={handleCloseTab}
+        onTogglePinTab={handleTogglePinTab}
+        onReorderTabs={handleReorderTabs}
+        onNewTab={() => handleNewTab(effectiveIncognito)}
+      />
 
       {/* Row 2: Clean Minimal Wide-Pill Toolbar */}
-      {activeTab && (
-        <AddressBar
-          url={activeTab.url}
-          pageTitle={activeTab.title}
-          isLoading={activeTab.isLoading}
-          isIncognito={activeTab.isIncognito}
-          isBookmarked={isCurrentBookmarked}
-          searchEngineId={settings.searchEngine}
-          bookmarks={bookmarks}
-          history={history}
-          shortcuts={shortcuts}
-          clipboardUrl={clipboardUrl}
-          detectedMediaCount={activeDetectedMedia.length}
-          onOpenDetectedMedia={handleOpenDetectedMedia}
-          onNavigate={navigateActiveTab}
-          onSelectSearchEngine={(engine: SearchEngineId) =>
-            updateSettings({ searchEngine: engine })
-          }
-          onToggleBookmark={handleToggleBookmark}
-          onShareUrl={handleShareUrl}
-          onCopyUrl={handleCopyUrl}
-          onFocusAddressBar={() => void checkClipboardForUrl()}
-          onOpenClipboardUrl={(copied) => {
-            dismissedClipboardUrlRef.current = copied;
-            setClipboardUrl(null);
-            navigateActiveTab(copied);
-          }}
-          onDismissClipboardUrl={() => {
-            dismissedClipboardUrlRef.current = clipboardUrl;
-            setClipboardUrl(null);
-          }}
-          onVoiceStatus={showToast}
-          onHome={handleHome}
-          onRefreshOrStop={handleRefreshOrStop}
-          onOpenMenu={() => setActiveSheet('menu')}
-          onOverlayChange={setAddressBarOverlayOpen}
-          dismissSignal={addressBarDismissSignal}
-        />
-      )}
+      <AddressBar
+        url={activeTab?.url ?? ''}
+        pageTitle={activeTab?.title ?? 'New tab'}
+        isLoading={Boolean(activeTab?.isLoading)}
+        isIncognito={effectiveIncognito}
+        isBookmarked={isCurrentBookmarked}
+        searchEngineId={settings.searchEngine}
+        bookmarks={bookmarks}
+        history={history}
+        shortcuts={shortcuts}
+        clipboardUrl={clipboardUrl}
+        detectedMediaCount={activeDetectedMedia.length}
+        onOpenDetectedMedia={handleOpenDetectedMedia}
+        onNavigate={navigateActiveTab}
+        onSelectSearchEngine={(engine: SearchEngineId) =>
+          updateSettings({ searchEngine: engine })
+        }
+        onToggleBookmark={handleToggleBookmark}
+        onShareUrl={handleShareUrl}
+        onCopyUrl={handleCopyUrl}
+        onFocusAddressBar={() => void checkClipboardForUrl()}
+        onOpenClipboardUrl={(copied) => {
+          dismissedClipboardUrlRef.current = copied;
+          setClipboardUrl(null);
+          navigateActiveTab(copied);
+        }}
+        onDismissClipboardUrl={() => {
+          dismissedClipboardUrlRef.current = clipboardUrl;
+          setClipboardUrl(null);
+        }}
+        onVoiceStatus={showToast}
+        onHome={handleHome}
+        onRefreshOrStop={handleRefreshOrStop}
+        onOpenMenu={() => setActiveSheet('menu')}
+        onOverlayChange={setAddressBarOverlayOpen}
+        dismissSignal={addressBarDismissSignal}
+      />
 
-      {/* Full-Height Primary Viewport: Clean #121212 New Tab Canvas OR Embedded Web Page */}
-      {activeTab &&
-      (activeTab.url === '' || isDownloadsInternalUrl(activeTab.url)) ? (
+      {/* Full-Height Primary Viewport: Clean #121212 Home Screen Canvas OR Embedded Web Page */}
+      {!activeTab ||
+      activeTab.url === '' ||
+      isDownloadsInternalUrl(activeTab.url) ? (
         <HomePage
-          isIncognito={activeTab.isIncognito}
+          isIncognito={effectiveIncognito}
           showSpeedDial={settings.showSpeedDialOnNewTab}
           shortcuts={shortcuts}
           searchEngineId={settings.searchEngine}
@@ -2565,7 +2606,7 @@ export default function App() {
             voiceBtn?.click();
           }}
         />
-      ) : activeTab ? (
+      ) : (
         <WebViewport
           tabId={activeTab.id}
           url={activeTab.url}
@@ -2616,14 +2657,14 @@ export default function App() {
           }}
           onContextMenuRequest={(payload) => setContextMenu(payload)}
         />
-      ) : null}
+      )}
 
       {/* Overlays, Sheets & Modals */}
       <AnimatePresence>
-        {activeSheet === 'tabs' && activeTab && (
+        {activeSheet === 'tabs' && (
           <TabSwitcher
             tabs={tabs}
-            activeTabId={activeTab.id}
+            activeTabId={activeTab?.id ?? ''}
             onSelectTab={handleSelectTab}
             onCloseTab={handleCloseTab}
             onTogglePinTab={handleTogglePinTab}
@@ -2633,11 +2674,11 @@ export default function App() {
           />
         )}
 
-        {activeSheet === 'menu' && activeTab && (
+        {activeSheet === 'menu' && (
           <BrowserMenu
-            currentUrl={activeTab.url}
-            isIncognito={activeTab.isIncognito}
-            isPinned={activeTab.isPinned}
+            currentUrl={activeTab?.url ?? ''}
+            isIncognito={effectiveIncognito}
+            isPinned={Boolean(activeTab?.isPinned)}
             canGoBack={canGoBack}
             canGoForward={canGoForward}
             tabCount={tabs.length}
@@ -2647,14 +2688,18 @@ export default function App() {
             downloadCount={downloads.length}
             detectedMediaCount={activeDetectedMedia.length}
             historyCount={history.length}
-            pageBlockedCount={activeTab.pageBlockedCount ?? 0}
+            pageBlockedCount={activeTab?.pageBlockedCount ?? 0}
             isCurrentSiteWhitelisted={isCurrentSiteWhitelisted}
             canInstallPwa={Boolean(deferredInstallPrompt)}
-            desktopSiteChecked={activeTab.desktopSite ?? settings.desktopSite}
+            desktopSiteChecked={activeTab?.desktopSite ?? settings.desktopSite}
             onClose={() => setActiveSheet(null)}
             onBack={handleBack}
             onForward={handleForward}
-            onTogglePinActiveTab={() => handleTogglePinTab(activeTab.id)}
+            onTogglePinActiveTab={() => {
+              if (activeTab) {
+                handleTogglePinTab(activeTab.id);
+              }
+            }}
             onReopenClosedTab={handleReopenClosedTab}
             onNewTab={handleNewTab}
             onOpenAddToHomeScreen={() => setAddToHomeOpen(true)}
@@ -2677,12 +2722,12 @@ export default function App() {
           />
         )}
 
-        {activeSheet === 'bookmarks' && activeTab && (
+        {activeSheet === 'bookmarks' && (
           <BookmarksSheet
             bookmarks={bookmarks}
             shortcuts={shortcuts}
-            currentUrl={activeTab.url}
-            currentTitle={activeTab.title}
+            currentUrl={activeTab?.url ?? ''}
+            currentTitle={activeTab?.title ?? ''}
             isCurrentBookmarked={isCurrentBookmarked}
             onOpenUrl={openUrlInTab}
             onEditBookmark={(id, title, url) => {
@@ -2751,10 +2796,10 @@ export default function App() {
           />
         )}
 
-        {addToHomeOpen && activeTab && (
+        {addToHomeOpen && (
           <AddToHomeScreenModal
-            currentUrl={activeTab.url}
-            currentTitle={activeTab.title}
+            currentUrl={activeTab?.url ?? ''}
+            currentTitle={activeTab?.title ?? 'Orvix Browser'}
             canInstallPwa={Boolean(deferredInstallPrompt)}
             onAddShortcut={handleAddToHomeScreen}
             onInstallPwa={handleInstallPwa}
@@ -2774,11 +2819,11 @@ export default function App() {
         )}
 
         {/* Full-Screen Standalone Downloads Overlay (covers Tab Strip & URL Bar) */}
-        {isDownloadsOpen && activeTab && (
+        {isDownloadsOpen && (
           <DownloadsPage
             downloads={downloads}
             settings={settings}
-            isIncognito={activeTab.isIncognito}
+            isIncognito={effectiveIncognito}
             onUpdateSettings={updateSettings}
             onStartDirectDownload={startFileDownload}
             onPauseDownload={handlePauseDownload}
@@ -2807,7 +2852,7 @@ export default function App() {
         )}
 
         {/* 1DM-Style Universal Detected Media Dialog ("File(s) detected!") */}
-        {detectedMediaOpen && activeTab && (
+        {detectedMediaOpen && (
           <DetectedMediaDialog
             items={activeDetectedMedia}
             onClose={() => setDetectedMediaOpen(false)}
@@ -2825,10 +2870,10 @@ export default function App() {
         )}
 
         {/* Chrome-Style Long-Press Context Menu for Images & Links */}
-        {contextMenu && activeTab && (
+        {contextMenu && (
           <ContextMenuModal
             payload={contextMenu}
-            isIncognito={activeTab.isIncognito}
+            isIncognito={effectiveIncognito}
             onClose={() => setContextMenu(null)}
             onOpenInNewTab={(targetUrl) =>
               openUrlInTab(targetUrl, true, undefined, true)

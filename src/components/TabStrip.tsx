@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Plus,
   X,
@@ -21,8 +21,12 @@ interface TabStripProps {
   onSelectTab: (id: string) => void;
   onCloseTab: (id: string) => void;
   onTogglePinTab: (id: string) => void;
+  onReorderTabs: (sourceId: string, targetId: string) => void;
   onNewTab: () => void;
 }
+
+const LONG_PRESS_DRAG_MS = 250;
+const MOVE_CANCEL_THRESHOLD_PX = 8;
 
 export const TabStrip: React.FC<TabStripProps> = ({
   tabs,
@@ -31,19 +35,33 @@ export const TabStrip: React.FC<TabStripProps> = ({
   onSelectTab,
   onCloseTab,
   onTogglePinTab,
+  onReorderTabs,
   onNewTab,
 }) => {
   const [contextTabId, setContextTabId] = useState<string | null>(null);
+  const [draggingTabId, setDraggingTabId] = useState<string | null>(null);
+
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const tabRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const orderedTabsRef = useRef<BrowserTab[]>([]);
+
   const longPressTimerRef = useRef<number | null>(null);
-  const longPressTriggeredRef = useRef<boolean>(false);
+  const pendingTabIdRef = useRef<string | null>(null);
+  const activePointerIdRef = useRef<number | null>(null);
   const pointerStartXRef = useRef<number>(0);
+  const pointerStartYRef = useRef<number>(0);
+
+  const isDraggingRef = useRef<boolean>(false);
+  const draggingTabIdRef = useRef<string | null>(null);
+  const dragAnchorClientXRef = useRef<number>(0);
+  const lastPointerClientXRef = useRef<number>(0);
+  const suppressNextClickRef = useRef<boolean>(false);
 
   // Keep pinned tabs compactly on the far left while preserving natural order
   const orderedTabs = [...tabs].sort(
     (a, b) => Number(b.isPinned) - Number(a.isPinned)
   );
+  orderedTabsRef.current = orderedTabs;
 
   const activeIndex = orderedTabs.findIndex((t) => t.id === activeTabId);
   const contextTab = contextTabId
@@ -57,8 +75,24 @@ export const TabStrip: React.FC<TabStripProps> = ({
     return () => window.removeEventListener('pointerdown', closeMenu);
   }, [contextTabId]);
 
+  // Prevent native horizontal scroll conflicts while actively dragging a tab on touch devices
+  useEffect(() => {
+    const container = scrollContainerRef.current;
+    if (!container) return;
+    const onTouchMove = (e: TouchEvent) => {
+      if (isDraggingRef.current && e.cancelable) {
+        e.preventDefault();
+      }
+    };
+    container.addEventListener('touchmove', onTouchMove, { passive: false });
+    return () => {
+      container.removeEventListener('touchmove', onTouchMove);
+    };
+  }, []);
+
   // Automatically smooth-scroll the tab bar to the newly opened or selected active tab
   useEffect(() => {
+    if (draggingTabId || !activeTabId) return;
     const container = scrollContainerRef.current;
     const activeEl = tabRefs.current.get(activeTabId);
     if (!container || !activeEl) return;
@@ -84,42 +118,245 @@ export const TabStrip: React.FC<TabStripProps> = ({
     });
 
     return () => window.cancelAnimationFrame(frameId);
-  }, [activeTabId, tabs.length]);
+  }, [activeTabId, tabs.length, draggingTabId]);
 
-  const clearLongPress = () => {
-    if (longPressTimerRef.current) {
+  const clearLongPressTimer = useCallback(() => {
+    if (longPressTimerRef.current !== null) {
       window.clearTimeout(longPressTimerRef.current);
       longPressTimerRef.current = null;
     }
-  };
+  }, []);
+
+  const applyDragTransform = useCallback((tabId: string, offsetX: number) => {
+    const el = tabRefs.current.get(tabId);
+    if (!el) return;
+    el.style.transform = `translate3d(${offsetX}px, -2px, 0) scale(1.03)`;
+  }, []);
+
+  const clearDragTransform = useCallback((tabId: string | null) => {
+    if (!tabId) return;
+    const el = tabRefs.current.get(tabId);
+    if (el) {
+      el.style.transform = '';
+    }
+  }, []);
+
+  const endDrag = useCallback(() => {
+    clearLongPressTimer();
+    const activeDragged = draggingTabIdRef.current;
+    if (isDraggingRef.current) {
+      suppressNextClickRef.current = true;
+      window.setTimeout(() => {
+        suppressNextClickRef.current = false;
+      }, 180);
+    }
+    clearDragTransform(activeDragged);
+    isDraggingRef.current = false;
+    draggingTabIdRef.current = null;
+    pendingTabIdRef.current = null;
+    activePointerIdRef.current = null;
+    setDraggingTabId(null);
+  }, [clearLongPressTimer, clearDragTransform]);
+
+  const updateDragPosition = useCallback(
+    (clientX: number) => {
+      const dragId = draggingTabIdRef.current;
+      if (!isDraggingRef.current || !dragId) return;
+
+      lastPointerClientXRef.current = clientX;
+
+      // Gentle horizontal auto-scroll near strip edges when many tabs are open
+      const container = scrollContainerRef.current;
+      if (container && container.scrollWidth > container.clientWidth) {
+        const containerRect = container.getBoundingClientRect();
+        const edgeZone = 34;
+        if (clientX < containerRect.left + edgeZone && container.scrollLeft > 0) {
+          const prevScroll = container.scrollLeft;
+          container.scrollLeft = Math.max(0, prevScroll - 8);
+          const delta = container.scrollLeft - prevScroll;
+          dragAnchorClientXRef.current -= delta;
+        } else if (
+          clientX > containerRect.right - edgeZone &&
+          container.scrollLeft < container.scrollWidth - container.clientWidth
+        ) {
+          const prevScroll = container.scrollLeft;
+          container.scrollLeft = Math.min(
+            container.scrollWidth - container.clientWidth,
+            prevScroll + 8
+          );
+          const delta = container.scrollLeft - prevScroll;
+          dragAnchorClientXRef.current -= delta;
+        }
+      }
+
+      let offsetX = clientX - dragAnchorClientXRef.current;
+      applyDragTransform(dragId, offsetX);
+
+      const draggedEl = tabRefs.current.get(dragId);
+      if (!draggedEl) return;
+
+      const list = orderedTabsRef.current;
+      const currentIdx = list.findIndex((t) => t.id === dragId);
+      if (currentIdx < 0) return;
+
+      const currentTab = list[currentIdx];
+      const draggedRect = draggedEl.getBoundingClientRect();
+      const draggedCenterX = draggedRect.left + draggedRect.width / 2;
+
+      // Swap with immediate left neighbor in the same pin group
+      if (offsetX < 0 && currentIdx > 0) {
+        const leftNeighbor = list[currentIdx - 1];
+        if (Boolean(leftNeighbor.isPinned) === Boolean(currentTab.isPinned)) {
+          const leftEl = tabRefs.current.get(leftNeighbor.id);
+          if (leftEl) {
+            const leftRect = leftEl.getBoundingClientRect();
+            if (draggedCenterX < leftRect.left + leftRect.width * 0.55) {
+              dragAnchorClientXRef.current -= leftRect.width;
+              offsetX = clientX - dragAnchorClientXRef.current;
+              applyDragTransform(dragId, offsetX);
+              onReorderTabs(dragId, leftNeighbor.id);
+              if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+                try {
+                  navigator.vibrate(8);
+                } catch {
+                  // Haptics unavailable
+                }
+              }
+              return;
+            }
+          }
+        }
+      }
+
+      // Swap with immediate right neighbor in the same pin group
+      if (offsetX > 0 && currentIdx < list.length - 1) {
+        const rightNeighbor = list[currentIdx + 1];
+        if (Boolean(rightNeighbor.isPinned) === Boolean(currentTab.isPinned)) {
+          const rightEl = tabRefs.current.get(rightNeighbor.id);
+          if (rightEl) {
+            const rightRect = rightEl.getBoundingClientRect();
+            if (draggedCenterX > rightRect.left + rightRect.width * 0.45) {
+              dragAnchorClientXRef.current += rightRect.width;
+              offsetX = clientX - dragAnchorClientXRef.current;
+              applyDragTransform(dragId, offsetX);
+              onReorderTabs(dragId, rightNeighbor.id);
+              if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+                try {
+                  navigator.vibrate(8);
+                } catch {
+                  // Haptics unavailable
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    [applyDragTransform, onReorderTabs]
+  );
+
+  // Global window pointer listeners while long-press is armed or drag is active
+  useEffect(() => {
+    const handleWindowPointerMove = (e: PointerEvent) => {
+      if (
+        activePointerIdRef.current !== null &&
+        e.pointerId !== activePointerIdRef.current
+      ) {
+        return;
+      }
+
+      if (isDraggingRef.current) {
+        e.preventDefault();
+        updateDragPosition(e.clientX);
+        return;
+      }
+
+      if (longPressTimerRef.current !== null) {
+        const dx = Math.abs(e.clientX - pointerStartXRef.current);
+        const dy = Math.abs(e.clientY - pointerStartYRef.current);
+        if (dx > MOVE_CANCEL_THRESHOLD_PX || dy > MOVE_CANCEL_THRESHOLD_PX + 2) {
+          clearLongPressTimer();
+          pendingTabIdRef.current = null;
+          activePointerIdRef.current = null;
+        } else {
+          lastPointerClientXRef.current = e.clientX;
+        }
+      }
+    };
+
+    const handleWindowPointerUpOrCancel = (e: PointerEvent) => {
+      if (
+        activePointerIdRef.current !== null &&
+        e.pointerId !== activePointerIdRef.current
+      ) {
+        return;
+      }
+      if (isDraggingRef.current || longPressTimerRef.current !== null) {
+        endDrag();
+      }
+    };
+
+    window.addEventListener('pointermove', handleWindowPointerMove, {
+      passive: false,
+    });
+    window.addEventListener('pointerup', handleWindowPointerUpOrCancel);
+    window.addEventListener('pointercancel', handleWindowPointerUpOrCancel);
+
+    return () => {
+      window.removeEventListener('pointermove', handleWindowPointerMove);
+      window.removeEventListener('pointerup', handleWindowPointerUpOrCancel);
+      window.removeEventListener('pointercancel', handleWindowPointerUpOrCancel);
+    };
+  }, [clearLongPressTimer, endDrag, updateDragPosition]);
+
+  // Clean up any active timer on unmount
+  useEffect(() => {
+    return () => {
+      clearLongPressTimer();
+    };
+  }, [clearLongPressTimer]);
 
   const handleTabPointerDown = (
     tabId: string,
     e: React.PointerEvent<HTMLDivElement>
   ) => {
-    clearLongPress();
-    longPressTriggeredRef.current = false;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+    setContextTabId(null);
+    clearLongPressTimer();
+    pendingTabIdRef.current = tabId;
+    activePointerIdRef.current = e.pointerId;
     pointerStartXRef.current = e.clientX;
+    pointerStartYRef.current = e.clientY;
+    lastPointerClientXRef.current = e.clientX;
+
     longPressTimerRef.current = window.setTimeout(() => {
-      longPressTriggeredRef.current = true;
-      setContextTabId(tabId);
+      longPressTimerRef.current = null;
+      if (pendingTabIdRef.current !== tabId) return;
+
+      isDraggingRef.current = true;
+      draggingTabIdRef.current = tabId;
+      dragAnchorClientXRef.current = lastPointerClientXRef.current;
+      setDraggingTabId(tabId);
+      applyDragTransform(tabId, 0);
+
+      const el = tabRefs.current.get(tabId);
+      if (el && activePointerIdRef.current !== null) {
+        try {
+          el.setPointerCapture(activePointerIdRef.current);
+        } catch {
+          // Pointer capture not supported or pointer released
+        }
+      }
+
       if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
         try {
-          navigator.vibrate(12);
+          navigator.vibrate(14);
         } catch {
           // Haptics unavailable
         }
       }
-    }, 450);
-  };
-
-  const handleTabPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (
-      longPressTimerRef.current &&
-      Math.abs(e.clientX - pointerStartXRef.current) > 8
-    ) {
-      clearLongPress();
-    }
+    }, LONG_PRESS_DRAG_MS);
   };
 
   const stripBg = isIncognito
@@ -144,16 +381,24 @@ export const TabStrip: React.FC<TabStripProps> = ({
       aria-label="Open browser tabs"
       className={`relative shrink-0 pt-safe flex items-end h-[40px] pl-1.5 select-none transition-colors duration-150 ${stripBg}`}
     >
-      {/* Horizontally Scrollable Tabs Row with Flexible Shrinking Tabs */}
+      {/* Horizontally Scrollable Tabs Row (empty when zero tabs are open on Home Screen) */}
       <div
         ref={scrollContainerRef}
-        className="flex-1 min-w-0 flex items-end h-full overflow-x-auto no-scrollbar scroll-smooth"
+        className={`flex-1 min-w-0 flex items-end h-full no-scrollbar ${
+          draggingTabId
+            ? 'overflow-x-hidden touch-none'
+            : 'overflow-x-auto scroll-smooth'
+        }`}
       >
         {orderedTabs.map((tab, index) => {
           const isActive = tab.id === activeTabId;
+          const isDragging = tab.id === draggingTabId;
           const nextIsActive = index + 1 === activeIndex;
           const showTrailingDivider =
-            !isActive && !nextIsActive && index < orderedTabs.length - 1;
+            !isActive &&
+            !isDragging &&
+            !nextIsActive &&
+            index < orderedTabs.length - 1;
           const tabLabel = tab.url ? tab.title : 'New tab';
           const isSleeping = Boolean(tab.isSuspended && !isActive);
 
@@ -171,25 +416,22 @@ export const TabStrip: React.FC<TabStripProps> = ({
                 aria-selected={isActive}
                 title={
                   tab.isPinned
-                    ? `${tabLabel} (Pinned — long-press or right-click to unpin)`
+                    ? `${tabLabel} (Pinned — hold to reorder or right-click to unpin)`
                     : isSleeping
                     ? `${tabLabel} (Sleeping to save memory)`
-                    : `${tabLabel} (Long-press or right-click to pin)`
+                    : `${tabLabel} (Hold & drag to reorder)`
                 }
                 tabIndex={0}
                 onPointerDown={(e) => handleTabPointerDown(tab.id, e)}
-                onPointerMove={handleTabPointerMove}
-                onPointerUp={clearLongPress}
-                onPointerCancel={clearLongPress}
-                onPointerLeave={clearLongPress}
                 onContextMenu={(e) => {
                   e.preventDefault();
-                  clearLongPress();
+                  if (isDraggingRef.current) return;
+                  clearLongPressTimer();
                   setContextTabId(tab.id);
                 }}
                 onClick={() => {
-                  if (longPressTriggeredRef.current) {
-                    longPressTriggeredRef.current = false;
+                  if (suppressNextClickRef.current || isDraggingRef.current) {
+                    suppressNextClickRef.current = false;
                     return;
                   }
                   onSelectTab(tab.id);
@@ -200,12 +442,21 @@ export const TabStrip: React.FC<TabStripProps> = ({
                     onSelectTab(tab.id);
                   }
                 }}
-                className={`group relative flex items-center cursor-pointer transition-colors duration-150 ${
+                className={`group relative flex items-center select-none ${
+                  isDragging
+                    ? 'cursor-grabbing z-30 transition-none shadow-[0_6px_18px_rgba(0,0,0,0.42)] ring-1 ' +
+                      (isIncognito || tab.isIncognito
+                        ? 'ring-violet-400/75 bg-[#2A204A] text-[#F5F0FF]'
+                        : 'ring-emerald-400/70 bg-white dark:bg-[#2A2E33] text-slate-900 dark:text-white')
+                    : 'cursor-pointer transition-[background-color,color,opacity,transform] duration-150'
+                } ${
                   tab.isPinned
                     ? 'shrink-0 w-[46px] justify-center px-1.5'
                     : 'flex-1 min-w-[85px] max-w-[160px] gap-1.5 px-2.5'
-                } ${isSleeping ? 'opacity-55' : ''} ${
-                  isActive
+                } ${isSleeping && !isDragging ? 'opacity-55' : ''} ${
+                  isDragging
+                    ? 'h-[34px] rounded-t-xl font-medium'
+                    : isActive
                     ? `h-[34px] rounded-t-xl ${activeTabSurface} font-medium z-10 ${
                         tab.isIncognito ? 'ring-1 ring-inset ring-violet-400/45' : ''
                       }`
@@ -216,7 +467,7 @@ export const TabStrip: React.FC<TabStripProps> = ({
               >
                 {/* Compact Pinned Tab (Favicon + subtle pin icon, NO X button) */}
                 {tab.isPinned ? (
-                  <span className="relative flex items-center justify-center">
+                  <span className="relative flex items-center justify-center pointer-events-none">
                     {isDownloadsInternalUrl(tab.url) ? (
                       <Download className="w-3.5 h-3.5 text-teal-400" />
                     ) : tab.isIncognito ? (
@@ -243,7 +494,7 @@ export const TabStrip: React.FC<TabStripProps> = ({
                 ) : (
                   <>
                     {/* Standard Tab Favicon / Downloads / Sleep / Incognito Icon */}
-                    <span className="shrink-0 flex items-center justify-center">
+                    <span className="shrink-0 flex items-center justify-center pointer-events-none">
                       {isDownloadsInternalUrl(tab.url) ? (
                         <Download
                           className={`w-3.5 h-3.5 ${
@@ -280,7 +531,7 @@ export const TabStrip: React.FC<TabStripProps> = ({
                     </span>
 
                     {/* Truncated Tab Title */}
-                    <span className="text-[12px] leading-none truncate flex-1 min-w-0">
+                    <span className="text-[12px] leading-none truncate flex-1 min-w-0 pointer-events-none">
                       {tabLabel}
                     </span>
 
@@ -288,13 +539,14 @@ export const TabStrip: React.FC<TabStripProps> = ({
                     <button
                       type="button"
                       onPointerDown={(e) => e.stopPropagation()}
+                      onTouchStart={(e) => e.stopPropagation()}
                       onClick={(e) => {
                         e.stopPropagation();
                         onCloseTab(tab.id);
                       }}
                       aria-label={`Close ${tabLabel}`}
                       className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 transition-colors ${
-                        isActive
+                        isActive || isDragging
                           ? 'opacity-85 hover:opacity-100 hover:bg-black/10 dark:hover:bg-white/12'
                           : 'opacity-0 group-hover:opacity-75 hover:opacity-100 hover:bg-black/10 dark:hover:bg-white/10'
                       }`}
@@ -335,7 +587,7 @@ export const TabStrip: React.FC<TabStripProps> = ({
         </button>
       </div>
 
-      {/* Long-Press / Right-Click Compact Tab Action Popover */}
+      {/* Right-Click Compact Tab Action Popover */}
       {contextTab && (
         <div
           onPointerDown={(e) => e.stopPropagation()}
