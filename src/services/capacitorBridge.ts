@@ -119,6 +119,28 @@ interface CapacitorWindow extends Window {
           tabId: string;
           url: string;
         }) => Promise<void>;
+        createPreviewProxyUrl?: (options: {
+          url: string;
+          referer?: string;
+          userAgent?: string;
+          cookies?: string;
+          mimeType?: string;
+          format?: string;
+        }) => Promise<{ proxyUrl?: string }>;
+        releasePreviewProxyUrl?: (options: {
+          proxyUrl: string;
+        }) => Promise<void>;
+        createPreviewProxyUrl?: (options: {
+          url: string;
+          referer?: string;
+          userAgent?: string;
+          cookies?: string;
+          mimeType?: string;
+          format?: string;
+        }) => Promise<{ proxyUrl?: string }>;
+        releasePreviewProxyUrl?: (options: {
+          proxyUrl: string;
+        }) => Promise<void>;
         setAdBlockEnabled: (options: {
           enabled: boolean;
           blockPopups?: boolean;
@@ -1273,6 +1295,81 @@ export async function removeNativeDetectedMedia(
       await webViewPlugin.removeDetectedMedia({ tabId, url });
     } catch {
       // Safe fallback in web preview
+    }
+  }
+}
+
+export async function createNativePreviewProxyUrl(options: {
+  url: string;
+  referer?: string;
+  userAgent?: string;
+  cookies?: string;
+  mimeType?: string;
+  format?: string;
+}): Promise<string | null> {
+  const win = window as CapacitorWindow;
+  const webViewPlugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (webViewPlugin?.createPreviewProxyUrl) {
+    try {
+      const res = await webViewPlugin.createPreviewProxyUrl(options);
+      if (res?.proxyUrl && /^http:\/\/127\.0\.0\.1:\d+\//.test(res.proxyUrl)) {
+        return res.proxyUrl;
+      }
+    } catch {
+      // Fall back to direct URL if native proxy fails
+    }
+  }
+  return null;
+}
+
+export async function releaseNativePreviewProxyUrl(
+  proxyUrl: string
+): Promise<void> {
+  if (!proxyUrl) return;
+  const win = window as CapacitorWindow;
+  const webViewPlugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (webViewPlugin?.releasePreviewProxyUrl) {
+    try {
+      await webViewPlugin.releasePreviewProxyUrl({ proxyUrl });
+    } catch {
+      // Ignore cleanup errors
+    }
+  }
+}
+
+export async function createNativePreviewProxyUrl(options: {
+  url: string;
+  referer?: string;
+  userAgent?: string;
+  cookies?: string;
+  mimeType?: string;
+  format?: string;
+}): Promise<string | null> {
+  const win = window as CapacitorWindow;
+  const webViewPlugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (!webViewPlugin?.createPreviewProxyUrl) {
+    return null;
+  }
+  try {
+    const res = await webViewPlugin.createPreviewProxyUrl(options);
+    const proxyUrl = res?.proxyUrl?.trim();
+    return proxyUrl || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function releaseNativePreviewProxyUrl(
+  proxyUrl: string
+): Promise<void> {
+  if (!proxyUrl) return;
+  const win = window as CapacitorWindow;
+  const webViewPlugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (webViewPlugin?.releasePreviewProxyUrl) {
+    try {
+      await webViewPlugin.releasePreviewProxyUrl({ proxyUrl });
+    } catch {
+      // Ignore cleanup errors
     }
   }
 }
