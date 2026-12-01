@@ -2516,7 +2516,7 @@ export default function App() {
         />
       )}
 
-      {/* Full-Height Primary Viewport: Clean #121516 New Tab Canvas OR Embedded Web Page */}
+      {/* Full-Height Primary Viewport: Clean #121212 New Tab Canvas OR Embedded Web Page */}
       {activeTab &&
       (activeTab.url === '' || isDownloadsInternalUrl(activeTab.url)) ? (
         <HomePage
@@ -2525,6 +2525,26 @@ export default function App() {
           shortcuts={shortcuts}
           onNavigate={navigateActiveTab}
           onOpenAddShortcut={() => setActiveSheet('add-shortcut')}
+          onToggleIncognito={handleToggleIncognito}
+          onFocusSearch={() => {
+            const input = document.querySelector<HTMLInputElement>(
+              'header input[aria-label="Search Google or type URL"]'
+            );
+            input?.focus();
+          }}
+          onTriggerVoiceSearch={() => {
+            const voiceBtn = document.querySelector<HTMLButtonElement>(
+              'header button[title="Voice search"]'
+            );
+            if (voiceBtn) {
+              voiceBtn.click();
+            } else {
+              const input = document.querySelector<HTMLInputElement>(
+                'header input[aria-label="Search Google or type URL"]'
+              );
+              input?.focus();
+            }
+          }}
         />
       ) : activeTab ? (
         <WebViewport
