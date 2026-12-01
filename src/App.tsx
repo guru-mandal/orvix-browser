@@ -1801,15 +1801,44 @@ export default function App() {
   const handleToggleIncognito = useCallback(() => {
     if (!activeTab) return;
     if (activeTab.isIncognito) {
-      const existingRegular = tabs.find((t) => !t.isIncognito);
-      if (existingRegular) {
-        setActiveTabId(existingRegular.id);
-      } else {
+      const closedIncognitoIds = tabs
+        .filter((t) => t.isIncognito)
+        .map((t) => t.id);
+
+      setTabs((prev) => {
+        const remainingRegular = prev.filter((t) => !t.isIncognito);
+        if (remainingRegular.length > 0) {
+          const mostRecentRegular = remainingRegular.reduce((best, cur) =>
+            (cur.lastActiveAt ?? cur.lastVisitedAt) >
+            (best.lastActiveAt ?? best.lastVisitedAt)
+              ? cur
+              : best
+          );
+          setActiveTabId(mostRecentRegular.id);
+          return remainingRegular;
+        }
         const fresh = createTab(false);
-        setTabs((prev) => [...prev, fresh]);
         setActiveTabId(fresh.id);
+        return [fresh];
+      });
+
+      if (closedIncognitoIds.length > 0) {
+        setDetectedMediaByTab((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const id of closedIncognitoIds) {
+            if (id in next) {
+              delete next[id];
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
       }
-      showToast('Switched to Standard mode');
+
+      void closeAllNativeIncognitoTabs();
+      void clearBrowserCookiesAndCache({ cookies: true, cache: true });
+      showToast('Exited Incognito & closed private tabs');
       setActiveSheet(null);
     } else {
       const enterIncognito = () => {

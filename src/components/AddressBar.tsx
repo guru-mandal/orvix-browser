@@ -190,7 +190,6 @@ export const AddressBar: React.FC<AddressBarProps> = ({
   searchEngineId,
   bookmarks,
   history,
-  shortcuts,
   clipboardUrl,
   onNavigate,
   onSelectSearchEngine,
@@ -822,8 +821,8 @@ export const AddressBar: React.FC<AddressBarProps> = ({
             </div>
           ) : null}
 
-          {/* Chrome-Style Focus Panel (Active Page Action Card + "Link that you copied" + Quick Shortcuts Row) */}
-          {isFocused && !engineMenuOpen && !inputValue.trim() && (
+          {/* Chrome-Style Focus Panel (Active Page Action Card + "Link that you copied") */}
+          {isFocused && !engineMenuOpen && !inputValue.trim() && Boolean(url || clipboardUrl) && (
             <div
               role="region"
               aria-label="Address bar quick actions"
@@ -942,36 +941,6 @@ export const AddressBar: React.FC<AddressBarProps> = ({
                       <Eye className="w-[16px] h-[16px]" />
                     )}
                   </button>
-                </div>
-              )}
-
-              {/* 3. Quick Shortcuts Row (Horizontal scrollable circular site icons) */}
-              {shortcuts.length > 0 && (
-                <div className="pt-0.5">
-                  <div className="flex items-start gap-3 overflow-x-auto no-scrollbar pb-0.5">
-                    {shortcuts.map((shortcut) => (
-                      <button
-                        key={shortcut.id}
-                        type="button"
-                        onClick={() => {
-                          onNavigate(shortcut.url);
-                          setIsFocused(false);
-                          inputRef.current?.blur();
-                        }}
-                        className="flex flex-col items-center gap-1.5 w-[56px] shrink-0 group active:scale-95 transition-transform"
-                      >
-                        <SiteFaviconBadge
-                          url={shortcut.url}
-                          fallbackLabel={shortcut.shortCode || shortcut.title}
-                          accent={shortcut.accent}
-                          sizeClass="w-11 h-11 group-hover:ring-2 group-hover:ring-emerald-500/40 transition-all"
-                        />
-                        <span className="text-[11px] font-medium text-slate-600 dark:text-[#C4CCD1] truncate w-full text-center leading-tight">
-                          {shortcut.title}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
                 </div>
               )}
             </div>
