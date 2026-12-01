@@ -67,6 +67,7 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -158,6 +159,119 @@ public class OrvixWebViewPlugin extends Plugin {
         "}" +
         "}" +
         "},true);" +
+        "})();";
+
+    private static final byte[] EMPTY_GIF_BYTES = new byte[] {
+        71, 73, 70, 56, 57, 97, 1, 0, 1, 0, (byte) 128, 0, 0, 0, 0, 0,
+        (byte) 255, (byte) 255, (byte) 255, 33, (byte) 249, 4, 1, 0, 0, 0, 0,
+        44, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 68, 1, 0, 59
+    };
+
+    /**
+     * Lightweight document-start Anti-Adblock Bypass shim injected before page scripts execute:
+     *  1. Spoofs common ad globals (adsbygoogle, canRunAds, isAdBlockActive, adblockEnabled, etc.)
+     *  2. Preserves bait elements (.adsbox, .ad-banner, #ad-container) with offsetHeight > 0
+     *  3. Auto-dismisses "Ad Blocker Detected" / "disable your ad blocker" overlays & restores scroll
+     */
+    private static final String ANTI_ADBLOCK_DOCUMENT_START_JS =
+        "(function(){" +
+        "try{" +
+        "if(window.OrvixAdShield&&typeof window.OrvixAdShield.isEnabledForHost==='function'){" +
+        "if(!window.OrvixAdShield.isEnabledForHost(location.hostname||''))return;" +
+        "}" +
+        "if(window.__ORVIX_ANTI_ADBLOCK_SHIM__)return;" +
+        "window.__ORVIX_ANTI_ADBLOCK_SHIM__=true;" +
+        "function def(obj,k,v){try{Object.defineProperty(obj,k,{configurable:true,enumerable:true,get:function(){return v;},set:function(){}});}catch(e){try{obj[k]=v;}catch(e2){}}}" +
+        "var abg=Array.isArray(window.adsbygoogle)?window.adsbygoogle:[];" +
+        "try{abg.loaded=true;abg.push=function(){return abg.length;};}catch(e){}" +
+        "window.adsbygoogle=abg;" +
+        "def(window,'canRunAds',true);" +
+        "def(window,'isAdBlockActive',false);" +
+        "def(window,'adblockEnabled',false);" +
+        "def(window,'adBlockEnabled',false);" +
+        "def(window,'adBlockDetected',false);" +
+        "def(window,'hasAdBlock',false);" +
+        "def(window,'abDetected',false);" +
+        "def(window,'google_ad_status',1);" +
+        "def(window,'noBlocker',true);" +
+        "var fakeApi={on:function(d,fn){if(!d&&typeof fn==='function'){try{fn();}catch(e){}}return this;},onDetected:function(){return this;},onNotDetected:function(fn){if(typeof fn==='function'){try{fn();}catch(e){}}return this;},check:function(){return false;},emitEvent:function(){return this;},clearEvent:function(){return this;},setOption:function(){return this;}};" +
+        "def(window,'blockAdBlock',fakeApi);" +
+        "def(window,'fuckAdBlock',fakeApi);" +
+        "def(window,'sniffAdBlock',fakeApi);" +
+        "def(window,'adblockDetector',fakeApi);" +
+        "def(window,'admiral',function(){});" +
+        "var BAIT_SEL='.adsbox,.ad-banner,#ad-container,.pub_300x250,.pub_300x250m,.pub_728x90,.text-ad,.textAd';" +
+        "function isBait(el){try{return Boolean(el&&el.nodeType===1&&el.matches&&el.matches(BAIT_SEL));}catch(e){return false;}}" +
+        "['offsetHeight','offsetWidth','clientHeight'].forEach(function(prop){" +
+        "try{" +
+        "var proto=prop==='clientHeight'?Element.prototype:HTMLElement.prototype;" +
+        "var desc=Object.getOwnPropertyDescriptor(proto,prop);" +
+        "if(desc&&typeof desc.get==='function'){" +
+        "Object.defineProperty(proto,prop,{configurable:true,get:function(){var v=desc.get.call(this);if(v===0&&isBait(this))return 1;return v;}});" +
+        "}" +
+        "}catch(e){}" +
+        "});" +
+        "function injectBaitCss(){" +
+        "try{" +
+        "if(document.getElementById('orvix-bait-shim-css'))return;" +
+        "var st=document.createElement('style');" +
+        "st.id='orvix-bait-shim-css';" +
+        "st.textContent='.adsbox,.ad-banner:empty,#ad-container:empty{display:block!important;visibility:visible!important;min-height:1px!important;height:1px!important;width:1px!important;opacity:0.01!important;pointer-events:none!important;overflow:hidden!important;position:absolute!important;left:-9999px!important;top:-9999px!important;}';" +
+        "(document.head||document.documentElement).appendChild(st);" +
+        "}catch(e){}" +
+        "}" +
+        "var WALL_RE=/(ad\\s*block(er)?\\s*(detected|enabled|active|found|warning|notice)|disable\\s*(your\\s*)?ad\\s*block(er)?|turn\\s*off\\s*(your\\s*)?ad\\s*block(er)?|pause\\s*(your\\s*)?ad\\s*block(er)?|whitelist\\s*(this\\s*)?(site|website|domain|us)|using\\s*an?\\s*ad\\s*block(er)?|please\\s*disable\\s*(your\\s*)?ad\\s*block|ad\\s*block(er)?\\s*is\\s*(on|enabled|active|blocking))/i;" +
+        "function restoreScroll(){" +
+        "try{" +
+        "var h=document.documentElement;var b=document.body;" +
+        "if(h){h.style.setProperty('overflow','auto','important');h.style.setProperty('overflow-y','auto','important');h.style.setProperty('pointer-events','auto','important');}" +
+        "if(b){b.style.setProperty('overflow','auto','important');b.style.setProperty('overflow-y','auto','important');b.style.setProperty('position','static','important');b.style.setProperty('pointer-events','auto','important');if(b.style.filter&&b.style.filter.indexOf('blur')!==-1){b.style.setProperty('filter','none','important');}}" +
+        "}catch(e){}" +
+        "}" +
+        "function dismissWalls(){" +
+        "try{" +
+        "injectBaitCss();" +
+        "var removed=false;" +
+        "var vw=window.innerWidth||360;var vh=window.innerHeight||640;" +
+        "var nodes=document.querySelectorAll('div,section,aside,dialog,[role=\"dialog\"],[aria-modal=\"true\"]');" +
+        "for(var i=0;i<nodes.length;i++){" +
+        "var el=nodes[i];if(!el||!el.isConnected)continue;" +
+        "var cs=window.getComputedStyle(el);" +
+        "var isModal=el.tagName==='DIALOG'||el.getAttribute('role')==='dialog'||el.getAttribute('aria-modal')==='true';" +
+        "var pos=cs.position;" +
+        "var z=parseInt(cs.zIndex,10)||0;" +
+        "var rect=el.getBoundingClientRect();" +
+        "var isOverlay=(pos==='fixed'||pos==='sticky'||(pos==='absolute'&&rect.width>=vw*0.6&&rect.height>=vh*0.45))&&(z>=10||isModal||(rect.width>=vw*0.7&&rect.height>=vh*0.5));" +
+        "if(!isOverlay&&!isModal)continue;" +
+        "var txt=(el.innerText||'').trim();" +
+        "if(txt.length>0&&txt.length<1200&&WALL_RE.test(txt)&&!el.querySelector('a[download],button[id*=\"download\" i],a[id*=\"download\" i],a[href$=\".apk\" i],a[href$=\".zip\" i]')){" +
+        "var parent=el.parentElement;" +
+        "el.remove();removed=true;" +
+        "if(parent&&parent!==document.body&&parent!==document.documentElement){" +
+        "var pcs=window.getComputedStyle(parent);var prect=parent.getBoundingClientRect();" +
+        "if((pcs.position==='fixed'||pcs.position==='absolute')&&prect.width>=vw*0.8&&prect.height>=vh*0.7&&((parent.innerText||'').trim().length<10)&&!parent.querySelector('a[download],button,input,video')){parent.remove();}" +
+        "}" +
+        "}" +
+        "}" +
+        "if(removed){" +
+        "var backdrops=document.querySelectorAll('.modal-backdrop,.overlay-backdrop,[class*=\"adblock\" i],[id*=\"adblock\" i]');" +
+        "for(var j=0;j<backdrops.length;j++){" +
+        "var bd=backdrops[j];if(!bd||!bd.isConnected)continue;" +
+        "var bcs=window.getComputedStyle(bd);" +
+        "if((bcs.position==='fixed'||bcs.position==='absolute')&&!bd.querySelector('a[download],button[id*=\"download\" i],a[id*=\"download\" i]')){bd.remove();}" +
+        "}" +
+        "restoreScroll();" +
+        "}" +
+        "}catch(e){}" +
+        "}" +
+        "injectBaitCss();" +
+        "if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',dismissWalls);}" +
+        "else{dismissWalls();}" +
+        "window.addEventListener('load',dismissWalls);" +
+        "var sched=false;" +
+        "var mo=new MutationObserver(function(){if(sched)return;sched=true;setTimeout(function(){sched=false;dismissWalls();},180);});" +
+        "try{mo.observe(document.documentElement||document,{childList:true,subtree:true});}catch(e){}" +
+        "}catch(e){}" +
         "})();";
 
     private static final long MIN_SNIFFED_VIDEO_BYTES = 100L * 1024L;
@@ -708,9 +822,11 @@ public class OrvixWebViewPlugin extends Plugin {
             return false;
         });
 
-        // Attach JS bridges for blob:/data: downloads and live video stream sniffing
+        // Attach JS bridges for blob:/data: downloads, live video stream sniffing, and anti-adblock state
+        webView.addJavascriptInterface(new OrvixAdShieldBridge(), "OrvixAdShield");
         webView.addJavascriptInterface(new OrvixDownloadBridge(tabId), "OrvixDownloadBridge");
         webView.addJavascriptInterface(new OrvixMediaBridge(tabId), "OrvixMediaBridge");
+        attachDocumentStartAntiAdblockShim(webView);
 
         webView.setWebViewClient(new WebViewClient() {
             @Override
@@ -736,17 +852,7 @@ public class OrvixWebViewPlugin extends Plugin {
                                 matchesUrlToken(reqUrl)
                             ) {
                                 emitShieldBlocked(tabId, "ad", reqUrl);
-                                Map<String, String> headers = new HashMap<>();
-                                headers.put("Access-Control-Allow-Origin", "*");
-                                headers.put("Cache-Control", "no-store");
-                                return new WebResourceResponse(
-                                    "text/plain",
-                                    "utf-8",
-                                    200,
-                                    "OK",
-                                    headers,
-                                    new ByteArrayInputStream(new byte[0])
-                                );
+                                return buildBlockedStubResponse(reqUrl, request.getRequestHeaders());
                             }
                         }
                     }
@@ -1375,6 +1481,22 @@ public class OrvixWebViewPlugin extends Plugin {
         payload.put("title", title != null ? title : "");
         payload.put("pageUrl", pageUrl != null ? pageUrl : "");
         notifyListeners("contextMenu", payload);
+    }
+
+    /**
+     * Lightweight JavaScript interface queried synchronously by the document-start Anti-Adblock
+     * shim so user-whitelisted sites and paused AdBlocker state are always respected.
+     */
+    private final class OrvixAdShieldBridge {
+
+        @JavascriptInterface
+        public boolean isEnabledForHost(final String host) {
+            if (!adBlockEnabled) return false;
+            if (host != null && !host.trim().isEmpty()) {
+                return !isHostInSet(host.trim().toLowerCase(Locale.ROOT), whitelistedDomains);
+            }
+            return true;
+        }
     }
 
     /**
@@ -2829,6 +2951,171 @@ public class OrvixWebViewPlugin extends Plugin {
         return name;
     }
 
+    /**
+     * Registers ANTI_ADBLOCK_DOCUMENT_START_JS at true document-start via AndroidX WebViewCompat
+     * when available at runtime, so ad-global spoofs and bait-element shims execute before any
+     * inline page script runs.
+     */
+    private void attachDocumentStartAntiAdblockShim(WebView webView) {
+        if (webView == null) return;
+        try {
+            Class<?> featureClass = Class.forName("androidx.webkit.WebViewFeature");
+            java.lang.reflect.Method isSupported = featureClass.getMethod(
+                "isFeatureSupported",
+                String.class
+            );
+            Object supported = isSupported.invoke(null, "DOCUMENT_START_SCRIPT");
+            if (Boolean.TRUE.equals(supported)) {
+                Class<?> compatClass = Class.forName("androidx.webkit.WebViewCompat");
+                java.lang.reflect.Method addDocStart = compatClass.getMethod(
+                    "addDocumentStartJavaScript",
+                    WebView.class,
+                    String.class,
+                    Set.class
+                );
+                addDocStart.invoke(
+                    null,
+                    webView,
+                    ANTI_ADBLOCK_DOCUMENT_START_JS,
+                    Collections.singleton("*")
+                );
+            }
+        } catch (Throwable ignored) {
+            // Fallback: onPageStarted & injectActiveScripts also evaluate ANTI_ADBLOCK_DOCUMENT_START_JS
+        }
+    }
+
+    /**
+     * Returns a clean HTTP 200 OK empty stub with matching MIME type (especially
+     * `application/javascript` for blocked ad-network `.js` scripts like googlesyndication,
+     * doubleclick, adsterra, popads) so `<script onload>` succeeds without firing `onerror`
+     * anti-adblock locks.
+     */
+    private WebResourceResponse buildBlockedStubResponse(
+        String reqUrl,
+        Map<String, String> reqHeaders
+    ) {
+        String lowerUrl = reqUrl != null ? reqUrl.toLowerCase(Locale.ROOT) : "";
+        String pathOnly = lowerUrl;
+        int qIdx = pathOnly.indexOf('?');
+        if (qIdx >= 0) pathOnly = pathOnly.substring(0, qIdx);
+        int hashIdx = pathOnly.indexOf('#');
+        if (hashIdx >= 0) pathOnly = pathOnly.substring(0, hashIdx);
+
+        String secFetchDest = "";
+        String accept = "";
+        if (reqHeaders != null) {
+            for (Map.Entry<String, String> entry : reqHeaders.entrySet()) {
+                if (entry.getKey() == null || entry.getValue() == null) continue;
+                String k = entry.getKey().toLowerCase(Locale.ROOT);
+                if ("sec-fetch-dest".equals(k)) {
+                    secFetchDest = entry.getValue().toLowerCase(Locale.ROOT);
+                } else if ("accept".equals(k)) {
+                    accept = entry.getValue().toLowerCase(Locale.ROOT);
+                }
+            }
+        }
+
+        Map<String, String> headers = new HashMap<>();
+        headers.put("Access-Control-Allow-Origin", "*");
+        headers.put("Cache-Control", "no-store");
+
+        if ("style".equals(secFetchDest) || pathOnly.endsWith(".css")) {
+            headers.put("Content-Type", "text/css; charset=utf-8");
+            return new WebResourceResponse(
+                "text/css",
+                "utf-8",
+                200,
+                "OK",
+                headers,
+                new ByteArrayInputStream(new byte[0])
+            );
+        }
+
+        if (
+            "image".equals(secFetchDest) ||
+            pathOnly.endsWith(".gif") ||
+            pathOnly.endsWith(".png") ||
+            pathOnly.endsWith(".jpg") ||
+            pathOnly.endsWith(".jpeg") ||
+            pathOnly.endsWith(".webp") ||
+            pathOnly.endsWith(".svg") ||
+            pathOnly.endsWith(".ico")
+        ) {
+            headers.put("Content-Type", "image/gif");
+            return new WebResourceResponse(
+                "image/gif",
+                null,
+                200,
+                "OK",
+                headers,
+                new ByteArrayInputStream(EMPTY_GIF_BYTES)
+            );
+        }
+
+        boolean isScript =
+            "script".equals(secFetchDest) ||
+            pathOnly.endsWith(".js") ||
+            pathOnly.endsWith(".mjs") ||
+            accept.contains("javascript") ||
+            lowerUrl.contains("googlesyndication") ||
+            lowerUrl.contains("doubleclick") ||
+            lowerUrl.contains("adsterra") ||
+            lowerUrl.contains("popads") ||
+            lowerUrl.contains("popcash") ||
+            lowerUrl.contains("propeller") ||
+            lowerUrl.contains("monetag") ||
+            lowerUrl.contains("hilltopads") ||
+            lowerUrl.contains("exoclick") ||
+            lowerUrl.contains("admaven") ||
+            lowerUrl.contains("clickadu") ||
+            lowerUrl.contains("adcash") ||
+            lowerUrl.contains("taboola") ||
+            lowerUrl.contains("outbrain") ||
+            lowerUrl.contains("mgid") ||
+            lowerUrl.contains("adsbygoogle") ||
+            lowerUrl.contains("/pagead/") ||
+            lowerUrl.contains("pubads") ||
+            lowerUrl.contains("prebid") ||
+            lowerUrl.contains("gtag/js") ||
+            lowerUrl.contains("gtm.js") ||
+            lowerUrl.contains("invoke.js");
+
+        if (isScript) {
+            headers.put("Content-Type", "application/javascript; charset=utf-8");
+            return new WebResourceResponse(
+                "application/javascript",
+                "utf-8",
+                200,
+                "OK",
+                headers,
+                new ByteArrayInputStream(new byte[0])
+            );
+        }
+
+        if (pathOnly.endsWith(".json") || accept.contains("application/json")) {
+            headers.put("Content-Type", "application/json; charset=utf-8");
+            return new WebResourceResponse(
+                "application/json",
+                "utf-8",
+                200,
+                "OK",
+                headers,
+                new ByteArrayInputStream("{}".getBytes(StandardCharsets.UTF_8))
+            );
+        }
+
+        headers.put("Content-Type", "text/plain; charset=utf-8");
+        return new WebResourceResponse(
+            "text/plain",
+            "utf-8",
+            200,
+            "OK",
+            headers,
+            new ByteArrayInputStream(new byte[0])
+        );
+    }
+
     private void injectActiveScripts(String tabId, WebView view) {
         if (view == null) return;
 
@@ -2844,6 +3131,8 @@ public class OrvixWebViewPlugin extends Plugin {
         boolean isWhitelisted = pageHost != null && isHostInSet(pageHost, whitelistedDomains);
 
         if (adBlockEnabled && !isWhitelisted) {
+            // Ensure Anti-Adblock Bypass shim is active even if document-start hook was unavailable
+            view.evaluateJavascript(ANTI_ADBLOCK_DOCUMENT_START_JS, null);
             if (cosmeticCss != null && !cosmeticCss.isEmpty()) {
                 String cssJs =
                     "(function(){try{var id='orvix-shield-css';var s=document.getElementById(id);" +
@@ -2856,7 +3145,7 @@ public class OrvixWebViewPlugin extends Plugin {
             }
         } else {
             view.evaluateJavascript(
-                "(function(){var s=document.getElementById('orvix-shield-css');if(s)s.remove();})();",
+                "(function(){var s=document.getElementById('orvix-shield-css');if(s)s.remove();var b=document.getElementById('orvix-bait-shim-css');if(b)b.remove();})();",
                 null
             );
         }

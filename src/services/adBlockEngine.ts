@@ -422,17 +422,12 @@ ins.adsbygoogle,
 [id^="google_ads_iframe"],
 [id^="ad-slot"],
 [id^="ad_slot"],
-[id^="ad-banner"],
 [id^="ad_banner"],
-[id^="ad-container"],
 [id^="ad_container"],
 [id*="taboola"],
 [id*="outbrain"],
 [id*="mgid"],
-.adsbox,
-.ad-banner,
 .ad_banner,
-.ad-container,
 .ad_container,
 .ad-wrapper,
 .ad-slot,
@@ -489,6 +484,23 @@ iframe[src*="/pagead/"],
   height: 0 !important;
   max-height: 0 !important;
   min-height: 0 !important;
+  overflow: hidden !important;
+}
+
+/* Preserve anti-adblock bait elements with offsetHeight > 0 while keeping them visually out of the way */
+.adsbox,
+.ad-banner:empty,
+#ad-container:empty {
+  display: block !important;
+  visibility: visible !important;
+  position: absolute !important;
+  left: -9999px !important;
+  top: -9999px !important;
+  width: 1px !important;
+  height: 1px !important;
+  min-height: 1px !important;
+  opacity: 0.01 !important;
+  pointer-events: none !important;
   overflow: hidden !important;
 }
 `;
@@ -558,7 +570,7 @@ export function buildShieldInjectionScript(
   var REDIRECT_URL_RE = /([?&](clickid|subid|sub_id|aff_id|zoneid|bannerid|popunder|interstitial|pubid|offer_id)=|\\/(popunder|clickunder|redirect-offer|download-apk-free|android-update\\.apk|flash-player-update|cleaner-pro\\.apk|claim-prize|lucky-winner|spin-to-win)\\b)/i;
   var SUSPICIOUS_HOST_RE = /(^|\\.)(popunder|clickunder|popads|popcash|adserver|adclick|adtrack|betting-promo|casino-bonus|fake-update|apk-installer|scam-alert|trk\\d*|clk\\d*)[.-]/i;
   var FORCED_APP_SCHEME_RE = /^(intent:|market:|upi:|itms-apps:|itms-appss:)/i;
-  var ANTI_ADBLOCK_RE = /(adblock(er)?\\s*(detected|enabled|active)|disable\\s*(your\\s*)?ad\\s*block|turn\\s*off\\s*(your\\s*)?ad\\s*block|whitelist\\s*(this\\s*)?(site|us)|using\\s*an?\\s*ad\\s*block|please\\s*disable\\s*(your\\s*)?ad)/i;
+  var ANTI_ADBLOCK_RE = /(ad\\s*block(er)?\\s*(detected|enabled|active|found|warning|notice)|disable\\s*(your\\s*)?ad\\s*block(er)?|turn\\s*off\\s*(your\\s*)?ad\\s*block(er)?|pause\\s*(your\\s*)?ad\\s*block(er)?|whitelist\\s*(this\\s*)?(site|website|domain|us)|using\\s*an?\\s*ad\\s*block(er)?|please\\s*disable\\s*(your\\s*)?ad\\s*block|ad\\s*block(er)?\\s*is\\s*(on|enabled|active|blocking))/i;
   var DIRECT_FILE_RE = /\\.(apk|xapk|apks|obb|mp4|mkv|webm|avi|mov|m4v|mp3|flac|aac|wav|m4a|ogg|zip|rar|7z|tar|gz|bz2|xz|pdf|docx?|xlsx?|pptx?|epub|iso|exe|dmg|msi|deb|bin)(\\?|$)/i;
 
   function getBaseDomain(hostname) {
@@ -649,6 +661,8 @@ export function buildShieldInjectionScript(
   defineStub(window, 'adBlockEnabled', false);
   defineStub(window, 'hasAdBlock', false);
   defineStub(window, 'abDetected', false);
+  defineStub(window, 'google_ad_status', 1);
+  defineStub(window, 'noBlocker', true);
 
   var fakeAdBlockApi = {
     on: function(detected, fn) { if (!detected && typeof fn === 'function') { try { fn(); } catch (e) {} } return this; },
@@ -665,10 +679,41 @@ export function buildShieldInjectionScript(
   defineStub(window, 'adblockDetector', fakeAdBlockApi);
   defineStub(window, 'admiral', function() {});
 
-  var dummyAdsByGoogle = [];
-  dummyAdsByGoogle.loaded = true;
-  dummyAdsByGoogle.push = function() { return dummyAdsByGoogle.length; };
-  defineStub(window, 'adsbygoogle', dummyAdsByGoogle);
+  var dummyAdsByGoogle = Array.isArray(window.adsbygoogle) ? window.adsbygoogle : [];
+  try {
+    dummyAdsByGoogle.loaded = true;
+    dummyAdsByGoogle.push = function() { return dummyAdsByGoogle.length; };
+  } catch (e) {}
+  window.adsbygoogle = dummyAdsByGoogle;
+
+  // Preserve anti-adblock bait elements (.adsbox, .ad-banner, #ad-container) with offsetHeight > 0
+  if (!window.__ORVIX_BAIT_PATCHED__) {
+    window.__ORVIX_BAIT_PATCHED__ = true;
+    var BAIT_SELECTOR = '.adsbox, .ad-banner, #ad-container, .pub_300x250, .pub_300x250m, .pub_728x90, .text-ad, .textAd';
+    var isBaitEl = function(el) {
+      try {
+        return Boolean(el && el.nodeType === 1 && el.matches && el.matches(BAIT_SELECTOR));
+      } catch (e) {
+        return false;
+      }
+    };
+    ['offsetHeight', 'offsetWidth', 'clientHeight'].forEach(function(prop) {
+      try {
+        var proto = prop === 'clientHeight' ? Element.prototype : HTMLElement.prototype;
+        var desc = Object.getOwnPropertyDescriptor(proto, prop);
+        if (desc && typeof desc.get === 'function') {
+          Object.defineProperty(proto, prop, {
+            configurable: true,
+            get: function() {
+              var val = desc.get.call(this);
+              if (val === 0 && isBaitEl(this)) return 1;
+              return val;
+            }
+          });
+        }
+      } catch (e) {}
+    });
+  }
 
   if (!window.googletag) {
     defineStub(window, 'googletag', {
@@ -989,11 +1034,16 @@ export function buildShieldInjectionScript(
       if (html) {
         html.style.setProperty('overflow', 'auto', 'important');
         html.style.setProperty('overflow-y', 'auto', 'important');
+        html.style.setProperty('pointer-events', 'auto', 'important');
       }
       if (body) {
         body.style.setProperty('overflow', 'auto', 'important');
         body.style.setProperty('overflow-y', 'auto', 'important');
         body.style.setProperty('position', 'static', 'important');
+        body.style.setProperty('pointer-events', 'auto', 'important');
+        if (body.style.filter && body.style.filter.indexOf('blur') !== -1) {
+          body.style.setProperty('filter', 'none', 'important');
+        }
       }
     } catch (e) {}
   }
@@ -1001,7 +1051,9 @@ export function buildShieldInjectionScript(
   function cleanAntiAdblockWallsAndOverlays() {
     stripMetaRedirects();
     var removedWall = false;
-    var nodes = document.querySelectorAll('div, section, aside, dialog, a');
+    var vw = window.innerWidth || 360;
+    var vh = window.innerHeight || 640;
+    var nodes = document.querySelectorAll('div, section, aside, dialog, [role="dialog"], [aria-modal="true"], a');
     for (var i = 0; i < nodes.length; i++) {
       var el = nodes[i];
       if (!el || !el.isConnected) continue;
@@ -1012,22 +1064,60 @@ export function buildShieldInjectionScript(
       }
       var cs = window.getComputedStyle(el);
       var z = parseInt(cs.zIndex, 10) || 0;
-      if ((cs.position === 'fixed' || cs.position === 'sticky') && z >= 900) {
+      var isModal =
+        el.tagName === 'DIALOG' ||
+        el.getAttribute('role') === 'dialog' ||
+        el.getAttribute('aria-modal') === 'true';
+      var rect = el.getBoundingClientRect();
+      var isBlockingOverlay =
+        isModal ||
+        ((cs.position === 'fixed' || cs.position === 'sticky') && (z >= 10 || (rect.width >= vw * 0.6 && rect.height >= vh * 0.35))) ||
+        (cs.position === 'absolute' && rect.width >= vw * 0.65 && rect.height >= vh * 0.45 && z >= 10);
+
+      if (isBlockingOverlay) {
         var text = (el.innerText || '').trim();
         if (
           text.length > 0 &&
-          text.length < 750 &&
+          text.length < 1200 &&
           ANTI_ADBLOCK_RE.test(text) &&
-          !el.querySelector('a[download], button[id*="download" i], a[id*="download" i]')
+          !el.querySelector('a[download], button[id*="download" i], a[id*="download" i], a[href$=".apk" i], a[href$=".zip" i]')
         ) {
+          var parent = el.parentElement;
           el.remove();
           removedWall = true;
           notifyHost('ad', 'anti-adblock-wall');
+          if (parent && parent !== document.body && parent !== document.documentElement) {
+            var pcs = window.getComputedStyle(parent);
+            var prect = parent.getBoundingClientRect();
+            if (
+              (pcs.position === 'fixed' || pcs.position === 'absolute') &&
+              prect.width >= vw * 0.8 &&
+              prect.height >= vh * 0.7 &&
+              (parent.innerText || '').trim().length < 10 &&
+              !parent.querySelector('a[download], button, input, video')
+            ) {
+              parent.remove();
+            }
+          }
           continue;
         }
       }
     }
-    if (removedWall) unlockScroll();
+    if (removedWall) {
+      var backdrops = document.querySelectorAll('.modal-backdrop, .overlay-backdrop, [class*="adblock" i], [id*="adblock" i]');
+      for (var j = 0; j < backdrops.length; j++) {
+        var bd = backdrops[j];
+        if (!bd || !bd.isConnected) continue;
+        var bcs = window.getComputedStyle(bd);
+        if (
+          (bcs.position === 'fixed' || bcs.position === 'absolute') &&
+          !bd.querySelector('a[download], button[id*="download" i], a[id*="download" i]')
+        ) {
+          bd.remove();
+        }
+      }
+      unlockScroll();
+    }
   }
 
   /* === 4. VIDEO PLAYER PRE-ROLL / MID-ROLL AD SKIPPER === */
