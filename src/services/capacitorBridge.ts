@@ -130,17 +130,6 @@ interface CapacitorWindow extends Window {
         releasePreviewProxyUrl?: (options: {
           proxyUrl: string;
         }) => Promise<void>;
-        createPreviewProxyUrl?: (options: {
-          url: string;
-          referer?: string;
-          userAgent?: string;
-          cookies?: string;
-          mimeType?: string;
-          format?: string;
-        }) => Promise<{ proxyUrl?: string }>;
-        releasePreviewProxyUrl?: (options: {
-          proxyUrl: string;
-        }) => Promise<void>;
         setAdBlockEnabled: (options: {
           enabled: boolean;
           blockPopups?: boolean;
@@ -1320,43 +1309,6 @@ export async function createNativePreviewProxyUrl(options: {
     }
   }
   return null;
-}
-
-export async function releaseNativePreviewProxyUrl(
-  proxyUrl: string
-): Promise<void> {
-  if (!proxyUrl) return;
-  const win = window as CapacitorWindow;
-  const webViewPlugin = win.Capacitor?.Plugins?.OrvixWebView;
-  if (webViewPlugin?.releasePreviewProxyUrl) {
-    try {
-      await webViewPlugin.releasePreviewProxyUrl({ proxyUrl });
-    } catch {
-      // Ignore cleanup errors
-    }
-  }
-}
-
-export async function createNativePreviewProxyUrl(options: {
-  url: string;
-  referer?: string;
-  userAgent?: string;
-  cookies?: string;
-  mimeType?: string;
-  format?: string;
-}): Promise<string | null> {
-  const win = window as CapacitorWindow;
-  const webViewPlugin = win.Capacitor?.Plugins?.OrvixWebView;
-  if (!webViewPlugin?.createPreviewProxyUrl) {
-    return null;
-  }
-  try {
-    const res = await webViewPlugin.createPreviewProxyUrl(options);
-    const proxyUrl = res?.proxyUrl?.trim();
-    return proxyUrl || null;
-  } catch {
-    return null;
-  }
 }
 
 export async function releaseNativePreviewProxyUrl(
