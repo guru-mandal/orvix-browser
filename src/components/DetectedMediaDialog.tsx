@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Hls from 'hls.js';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Check,
@@ -8,18 +9,48 @@ import {
   Film,
   Filter,
   Link2,
+  Loader2,
+  Maximize2,
   MoreVertical,
   Music,
+  Pause,
   Play,
   Share2,
   Trash2,
+  Volume2,
+  VolumeX,
   X,
   ArrowUpDown,
 } from 'lucide-react';
 import { DetectedMediaItem } from '../types/browser';
+import {
+  createNativePreviewProxyUrl,
+  releaseNativePreviewProxyUrl,
+} from '../services/capacitorBridge';
 
 type MediaFilter = 'all' | 'audio' | 'video';
 type MediaSort = 'latest' | 'size' | 'name';
+
+function formatPlaybackTime(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
+  const total = Math.floor(seconds);
+  const hrs = Math.floor(total / 3600);
+  const mins = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
+function isHlsMediaItem(item: DetectedMediaItem): boolean {
+  if (item.format === 'M3U8') return true;
+  if (item.mimeType && item.mimeType.toLowerCase().includes('mpegurl')) {
+    return true;
+  }
+  const cleanUrl = item.url.split(/[?#]/)[0].toLowerCase();
+  return cleanUrl.endsWith('.m3u8') || item.url.toLowerCase().includes('format=m3u8');
+}
 
 interface DetectedMediaDialogProps {
   items: DetectedMediaItem[];
@@ -67,10 +98,24 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [previewItem, setPreviewItem] = useState<DetectedMediaItem | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [isProxyActive, setIsProxyActive] = useState(false);
+  const [isResolvingPreview, setIsResolvingPreview] = useState(false);
   const [previewError, setPreviewError] = useState(false);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [isBuffering, setIsBuffering] = useState(false);
+  const [isMuted, setIsMuted] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [isSeeking, setIsSeeking] = useState(false);
   const [showLinkItem, setShowLinkItem] = useState<DetectedMediaItem | null>(
     null
   );
+
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const hlsRef = useRef<Hls | null>(null);
+  const activeProxyUrlRef = useRef<string | null>(null);
 
   const filteredAndSortedItems = useMemo(() => {
     const filtered = items.filter((item) => {
@@ -105,13 +150,38 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
     });
   }, [items]);
 
+  const closePreview = useCallback(() => {
+    if (hlsRef.current) {
+      try {
+        hlsRef.current.destroy();
+      } catch {
+        // Ignore HLS teardown errors
+      }
+      hlsRef.current = null;
+    }
+    const existingProxy = activeProxyUrlRef.current;
+    activeProxyUrlRef.current = null;
+    if (existingProxy) {
+      void releaseNativePreviewProxyUrl(existingProxy);
+    }
+    setPreviewItem(null);
+    setPreviewUrl(null);
+    setIsProxyActive(false);
+    setIsResolvingPreview(false);
+    setPreviewError(false);
+    setIsPlaying(false);
+    setIsBuffering(false);
+    setCurrentTime(0);
+    setDuration(0);
+    setIsSeeking(false);
+  }, []);
+
   // Step-by-step Back button support for nested popups
   useEffect(() => {
     if (!backHandlerRef) return;
     backHandlerRef.current = () => {
       if (previewItem) {
-        setPreviewItem(null);
-        setPreviewError(false);
+        closePreview();
         return true;
       }
       if (showLinkItem) {
@@ -131,7 +201,7 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
     return () => {
       backHandlerRef.current = null;
     };
-  }, [backHandlerRef, previewItem, showLinkItem, openMenuId, sortMenuOpen]);
+  }, [backHandlerRef, previewItem, closePreview, showLinkItem, openMenuId, sortMenuOpen]);
 
   const allFilteredSelected =
     filteredAndSortedItems.length > 0 &&
@@ -187,6 +257,205 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
     setSelectedIds(new Set());
     setSelectMode(false);
     onClose();
+  };
+
+  // Resolve playback URL through local OrvixStreamProxy (http://127.0.0.1:<port>/proxy?id=<streamId>)
+  useEffect(() => {
+    if (!previewItem) return;
+
+    let cancelled = false;
+    let createdProxy: string | null = null;
+
+    setPreviewUrl(null);
+    setIsProxyActive(false);
+    setIsResolvingPreview(true);
+    setPreviewError(false);
+    setIsPlaying(false);
+    setIsBuffering(true);
+    setCurrentTime(0);
+    setDuration(0);
+
+    void (async () => {
+      const proxied = await createNativePreviewProxyUrl({
+        url: previewItem.url,
+        referer: previewItem.referer || previewItem.pageUrl || undefined,
+        userAgent: previewItem.userAgent || undefined,
+        cookies: previewItem.cookies || undefined,
+        mimeType: previewItem.mimeType || undefined,
+        format: previewItem.format,
+      });
+
+      if (cancelled) {
+        if (proxied) {
+          void releaseNativePreviewProxyUrl(proxied);
+        }
+        return;
+      }
+
+      if (proxied) {
+        createdProxy = proxied;
+        activeProxyUrlRef.current = proxied;
+        setIsProxyActive(true);
+        setPreviewUrl(proxied);
+      } else {
+        activeProxyUrlRef.current = null;
+        setIsProxyActive(false);
+        setPreviewUrl(previewItem.url);
+      }
+      setIsResolvingPreview(false);
+    })();
+
+    return () => {
+      cancelled = true;
+      if (createdProxy) {
+        if (activeProxyUrlRef.current === createdProxy) {
+          activeProxyUrlRef.current = null;
+        }
+        void releaseNativePreviewProxyUrl(createdProxy);
+      }
+    };
+  }, [previewItem]);
+
+  // Attach resolved stream URL (including HLS .m3u8 via hls.js) to <audio> or <video>
+  useEffect(() => {
+    if (!previewItem || !previewUrl) return;
+    const mediaEl: HTMLMediaElement | null =
+      previewItem.mediaType === 'audio' ? audioRef.current : videoRef.current;
+    if (!mediaEl) return;
+
+    if (hlsRef.current) {
+      try {
+        hlsRef.current.destroy();
+      } catch {
+        // Ignore teardown errors
+      }
+      hlsRef.current = null;
+    }
+
+    const useHls = isHlsMediaItem(previewItem);
+    let mediaRecoveryAttempts = 0;
+    let networkRecoveryAttempts = 0;
+
+    if (useHls && Hls.isSupported()) {
+      const hls = new Hls({
+        enableWorker: true,
+        lowLatencyMode: false,
+        backBufferLength: 30,
+      });
+      hlsRef.current = hls;
+
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        setIsBuffering(false);
+        void mediaEl.play().catch(() => {
+          // Autoplay may wait for user tap
+        });
+      });
+
+      hls.on(Hls.Events.ERROR, (_event, data) => {
+        if (!data.fatal) return;
+        if (
+          data.type === Hls.ErrorTypes.NETWORK_ERROR &&
+          networkRecoveryAttempts < 2
+        ) {
+          networkRecoveryAttempts += 1;
+          hls.startLoad();
+          return;
+        }
+        if (
+          data.type === Hls.ErrorTypes.MEDIA_ERROR &&
+          mediaRecoveryAttempts < 2
+        ) {
+          mediaRecoveryAttempts += 1;
+          hls.recoverMediaError();
+          return;
+        }
+        setIsBuffering(false);
+        if (!isProxyActive) {
+          setPreviewError(true);
+        }
+      });
+
+      hls.loadSource(previewUrl);
+      hls.attachMedia(mediaEl);
+    } else {
+      mediaEl.src = previewUrl;
+      mediaEl.load();
+      void mediaEl.play().catch(() => {
+        // Autoplay may wait for user tap
+      });
+    }
+
+    return () => {
+      if (hlsRef.current) {
+        try {
+          hlsRef.current.destroy();
+        } catch {
+          // Ignore teardown errors
+        }
+        hlsRef.current = null;
+      }
+      try {
+        mediaEl.pause();
+        mediaEl.removeAttribute('src');
+        mediaEl.load();
+      } catch {
+        // Ignore cleanup errors
+      }
+    };
+  }, [previewItem, previewUrl, isProxyActive]);
+
+  const getActiveMediaElement = (): HTMLMediaElement | null => {
+    if (!previewItem) return null;
+    return previewItem.mediaType === 'audio'
+      ? audioRef.current
+      : videoRef.current;
+  };
+
+  const handleTogglePlayPause = () => {
+    const el = getActiveMediaElement();
+    if (!el) return;
+    if (el.paused) {
+      void el.play().catch(() => {
+        // Ignore play gesture rejection
+      });
+    } else {
+      el.pause();
+    }
+  };
+
+  const handleToggleMute = () => {
+    const el = getActiveMediaElement();
+    if (!el) return;
+    el.muted = !el.muted;
+    setIsMuted(el.muted);
+  };
+
+  const handleSeekInput = (value: number) => {
+    const el = getActiveMediaElement();
+    setCurrentTime(value);
+    if (el && Number.isFinite(value)) {
+      try {
+        el.currentTime = value;
+      } catch {
+        // Ignore out-of-range seek errors
+      }
+    }
+  };
+
+  const handleRequestFullscreen = () => {
+    const el = videoRef.current;
+    if (!el) return;
+    const anyEl = el as HTMLVideoElement & {
+      webkitEnterFullscreen?: () => void;
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    };
+    if (el.requestFullscreen) {
+      void el.requestFullscreen().catch(() => {});
+    } else if (anyEl.webkitRequestFullscreen) {
+      void Promise.resolve(anyEl.webkitRequestFullscreen()).catch(() => {});
+    } else if (anyEl.webkitEnterFullscreen) {
+      anyEl.webkitEnterFullscreen();
+    }
   };
 
   const openPreview = (item: DetectedMediaItem) => {
@@ -676,10 +945,7 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              onClick={() => {
-                setPreviewItem(null);
-                setPreviewError(false);
-              }}
+              onClick={closePreview}
               className="absolute inset-0 bg-black/80"
             />
             <motion.div
@@ -703,10 +969,7 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={() => {
-                    setPreviewItem(null);
-                    setPreviewError(false);
-                  }}
+                  onClick={closePreview}
                   aria-label="Close preview player"
                   className="w-8 h-8 rounded-full flex items-center justify-center text-[#9AA0A6] hover:text-white hover:bg-white/10 shrink-0"
                 >
@@ -716,7 +979,7 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
 
               <div className="p-4 space-y-3 bg-[#121212]">
                 {previewItem.mediaType === 'audio' ? (
-                  <div className="p-4 rounded-xl bg-[#1B1F24] border border-white/[0.08] space-y-3">
+                  <div className="p-4 rounded-xl bg-[#1B1F24] border border-white/[0.08] space-y-3.5">
                     <div className="flex items-center gap-3">
                       <div className="w-11 h-11 rounded-xl bg-violet-500/20 border border-violet-500/30 flex items-center justify-center text-violet-300 shrink-0">
                         <Music className="w-5 h-5" />
@@ -734,44 +997,230 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
                         </p>
                       </div>
                     </div>
+
                     <audio
-                      key={previewItem.url}
-                      src={previewItem.url}
-                      controls
-                      autoPlay
-                      onError={() => setPreviewError(true)}
-                      className="w-full h-10"
+                      ref={audioRef}
+                      preload="metadata"
+                      playsInline
+                      onPlay={() => {
+                        setIsPlaying(true);
+                        setIsBuffering(false);
+                      }}
+                      onPause={() => setIsPlaying(false)}
+                      onEnded={() => setIsPlaying(false)}
+                      onWaiting={() => setIsBuffering(true)}
+                      onCanPlay={() => setIsBuffering(false)}
+                      onLoadedMetadata={(e) => {
+                        const d = e.currentTarget.duration;
+                        if (Number.isFinite(d) && d > 0) setDuration(d);
+                      }}
+                      onDurationChange={(e) => {
+                        const d = e.currentTarget.duration;
+                        if (Number.isFinite(d) && d > 0) setDuration(d);
+                      }}
+                      onTimeUpdate={(e) => {
+                        if (!isSeeking) {
+                          setCurrentTime(e.currentTarget.currentTime);
+                        }
+                      }}
+                      onError={() => {
+                        setIsBuffering(false);
+                        if (!isProxyActive && previewUrl) {
+                          setPreviewError(true);
+                        }
+                      }}
+                      className="hidden"
                     />
+
+                    {/* Custom Dark Audio Controls (Play/Pause + Seek Bar + Mute) */}
+                    <div className="flex items-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={handleTogglePlayPause}
+                        disabled={isResolvingPreview || !previewUrl}
+                        aria-label={isPlaying ? 'Pause audio' : 'Play audio'}
+                        className="w-10 h-10 rounded-full bg-violet-500 hover:bg-violet-400 disabled:opacity-50 text-white flex items-center justify-center shrink-0 transition-colors"
+                      >
+                        {isResolvingPreview || isBuffering ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : isPlaying ? (
+                          <Pause className="w-4 h-4 fill-current" />
+                        ) : (
+                          <Play className="w-4 h-4 fill-current ml-0.5" />
+                        )}
+                      </button>
+
+                      <div className="flex-1 min-w-0 space-y-1">
+                        <input
+                          type="range"
+                          min={0}
+                          max={duration > 0 ? duration : 100}
+                          step={0.25}
+                          value={
+                            duration > 0 ? Math.min(currentTime, duration) : 0
+                          }
+                          disabled={duration <= 0}
+                          onMouseDown={() => setIsSeeking(true)}
+                          onTouchStart={() => setIsSeeking(true)}
+                          onMouseUp={() => setIsSeeking(false)}
+                          onTouchEnd={() => setIsSeeking(false)}
+                          onChange={(e) =>
+                            handleSeekInput(parseFloat(e.target.value))
+                          }
+                          aria-label="Seek audio position"
+                          className="w-full h-1.5 rounded-full accent-violet-400 bg-white/15 cursor-pointer disabled:opacity-40"
+                        />
+                        <div className="flex items-center justify-between text-[10.5px] font-mono text-[#9AA0A6] tabular-nums">
+                          <span>{formatPlaybackTime(currentTime)}</span>
+                          <span>
+                            {duration > 0
+                              ? formatPlaybackTime(duration)
+                              : isResolvingPreview
+                                ? 'Connecting…'
+                                : 'LIVE'}
+                          </span>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={handleToggleMute}
+                        aria-label={isMuted ? 'Unmute audio' : 'Mute audio'}
+                        className="w-8 h-8 rounded-full flex items-center justify-center text-[#C4C7C5] hover:text-white hover:bg-white/10 shrink-0 transition-colors"
+                      >
+                        {isMuted ? (
+                          <VolumeX className="w-4 h-4" />
+                        ) : (
+                          <Volume2 className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
                   </div>
                 ) : (
                   <div className="rounded-xl overflow-hidden bg-black border border-white/10">
-                    <video
-                      key={previewItem.url}
-                      src={previewItem.url}
-                      controls
-                      autoPlay
-                      playsInline
-                      onError={() => setPreviewError(true)}
-                      className="w-full max-h-[45dvh] bg-black"
-                    />
+                    <div className="relative bg-black flex items-center justify-center min-h-[190px]">
+                      <video
+                        ref={videoRef}
+                        playsInline
+                        preload="metadata"
+                        onClick={handleTogglePlayPause}
+                        onPlay={() => {
+                          setIsPlaying(true);
+                          setIsBuffering(false);
+                        }}
+                        onPause={() => setIsPlaying(false)}
+                        onEnded={() => setIsPlaying(false)}
+                        onWaiting={() => setIsBuffering(true)}
+                        onCanPlay={() => setIsBuffering(false)}
+                        onLoadedMetadata={(e) => {
+                          const d = e.currentTarget.duration;
+                          if (Number.isFinite(d) && d > 0) setDuration(d);
+                        }}
+                        onDurationChange={(e) => {
+                          const d = e.currentTarget.duration;
+                          if (Number.isFinite(d) && d > 0) setDuration(d);
+                        }}
+                        onTimeUpdate={(e) => {
+                          if (!isSeeking) {
+                            setCurrentTime(e.currentTarget.currentTime);
+                          }
+                        }}
+                        onError={() => {
+                          setIsBuffering(false);
+                          if (!isProxyActive && previewUrl) {
+                            setPreviewError(true);
+                          }
+                        }}
+                        className="w-full max-h-[42dvh] bg-black cursor-pointer"
+                      />
+
+                      {(isResolvingPreview || isBuffering) && (
+                        <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/45">
+                          <Loader2 className="w-8 h-8 text-emerald-400 animate-spin" />
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Custom Dark Video Controls (Play/Pause + Seek Bar + Mute + Fullscreen) */}
+                    <div className="px-3 py-2.5 bg-[#181B1F] border-t border-white/[0.08] flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleTogglePlayPause}
+                        disabled={isResolvingPreview || !previewUrl}
+                        aria-label={isPlaying ? 'Pause video' : 'Play video'}
+                        className="w-8 h-8 rounded-full bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white flex items-center justify-center shrink-0 transition-colors"
+                      >
+                        {isPlaying ? (
+                          <Pause className="w-3.5 h-3.5 fill-current" />
+                        ) : (
+                          <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                        )}
+                      </button>
+
+                      <span className="text-[10.5px] font-mono text-[#C4C7C5] tabular-nums shrink-0">
+                        {formatPlaybackTime(currentTime)}
+                      </span>
+
+                      <input
+                        type="range"
+                        min={0}
+                        max={duration > 0 ? duration : 100}
+                        step={0.25}
+                        value={
+                          duration > 0 ? Math.min(currentTime, duration) : 0
+                        }
+                        disabled={duration <= 0}
+                        onMouseDown={() => setIsSeeking(true)}
+                        onTouchStart={() => setIsSeeking(true)}
+                        onMouseUp={() => setIsSeeking(false)}
+                        onTouchEnd={() => setIsSeeking(false)}
+                        onChange={(e) =>
+                          handleSeekInput(parseFloat(e.target.value))
+                        }
+                        aria-label="Seek video position"
+                        className="flex-1 min-w-0 h-1.5 rounded-full accent-emerald-400 bg-white/15 cursor-pointer disabled:opacity-40"
+                      />
+
+                      <span className="text-[10.5px] font-mono text-[#9AA0A6] tabular-nums shrink-0">
+                        {duration > 0 ? formatPlaybackTime(duration) : 'LIVE'}
+                      </span>
+
+                      <button
+                        type="button"
+                        onClick={handleToggleMute}
+                        aria-label={isMuted ? 'Unmute video' : 'Mute video'}
+                        className="w-7 h-7 rounded-full flex items-center justify-center text-[#C4C7C5] hover:text-white hover:bg-white/10 shrink-0 transition-colors"
+                      >
+                        {isMuted ? (
+                          <VolumeX className="w-3.5 h-3.5" />
+                        ) : (
+                          <Volume2 className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleRequestFullscreen}
+                        aria-label="Fullscreen video"
+                        className="w-7 h-7 rounded-full flex items-center justify-center text-[#C4C7C5] hover:text-white hover:bg-white/10 shrink-0 transition-colors"
+                      >
+                        <Maximize2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
                 )}
 
-                {previewError && (
+                {!isProxyActive && previewError && (
                   <p className="text-[11.5px] text-amber-300 leading-relaxed bg-amber-500/10 border border-amber-500/25 rounded-lg p-2.5">
-                    Inline preview was blocked by this CDN&apos;s Referer/Cookie
-                    or HLS policy. Tap Download below — Orvix Download Service
-                    attaches your full session headers automatically.
+                    Direct browser preview is restricted in web mode. Tap
+                    Download below to save this media file.
                   </p>
                 )}
 
                 <div className="flex items-center justify-end gap-2 pt-1">
                   <button
                     type="button"
-                    onClick={() => {
-                      setPreviewItem(null);
-                      setPreviewError(false);
-                    }}
+                    onClick={closePreview}
                     className="h-9 px-3.5 rounded-xl bg-white/[0.07] hover:bg-white/12 text-xs font-medium text-[#E8EAED] transition-colors"
                   >
                     Close
@@ -780,8 +1229,7 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
                     type="button"
                     onClick={() => {
                       const target = previewItem;
-                      setPreviewItem(null);
-                      setPreviewError(false);
+                      closePreview();
                       onDownloadItem(target);
                       onClose();
                     }}

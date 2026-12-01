@@ -11,7 +11,6 @@ import {
   Globe,
   History,
   ArrowUpLeft,
-  TrendingUp,
   Lock,
   LockOpen,
   RotateCw,
@@ -38,6 +37,7 @@ import {
   SpeedDialShortcut,
 } from '../types/browser';
 import {
+  fetchSearchSuggestions,
   isCapacitorNative,
   requestNativeMicrophonePermission,
   startNativeVoiceSearch,
@@ -74,7 +74,7 @@ interface AddressBarProps {
 
 interface SearchSuggestion {
   id: string;
-  kind: 'url' | 'bookmark' | 'history' | 'query' | 'trending';
+  kind: 'url' | 'bookmark' | 'history' | 'query';
   title: string;
   subtitle?: string;
   fillText: string;
@@ -124,8 +124,6 @@ const GoogleGIcon: React.FC<{ className?: string }> = ({
     />
   </svg>
 );
-
-const PREDICTIVE_SUFFIXES = ['download', 'news', 'latest', 'tutorial'];
 
 const SiteFaviconBadge: React.FC<{
   url: string;
@@ -215,6 +213,7 @@ export const AddressBar: React.FC<AddressBarProps> = ({
   const [engineMenuOpen, setEngineMenuOpen] = useState(false);
   const [isListening, setIsListening] = useState(false);
   const [revealCopiedLink, setRevealCopiedLink] = useState(false);
+  const [remoteSuggestions, setRemoteSuggestions] = useState<string[]>([]);
 
   const inputRef = useRef<HTMLInputElement>(null);
   const engineMenuRef = useRef<HTMLDivElement>(null);
@@ -271,7 +270,35 @@ export const AddressBar: React.FC<AddressBarProps> = ({
     };
   }, []);
 
-  // Build live autocomplete suggestions (direct URL/domain, bookmarks, history, predictive queries)
+  // Fetch real-time Google autocomplete suggestions via native HttpURLConnection (debounced ~150ms)
+  useEffect(() => {
+    if (!isFocused) {
+      setRemoteSuggestions([]);
+      return;
+    }
+    const trimmed = inputValue.trim();
+    if (!trimmed || /^(https?|orvix|mandal|chrome):\/\//i.test(trimmed)) {
+      setRemoteSuggestions([]);
+      return;
+    }
+
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void fetchSearchSuggestions(trimmed).then((results) => {
+        if (!cancelled) {
+          setRemoteSuggestions(results);
+        }
+      });
+    }, 150);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [isFocused, inputValue]);
+
+  // Build live autocomplete suggestions: user's typed query on top, followed by live Google autocomplete,
+  // plus matching bookmarks, browsing history, and direct site matches.
   const suggestions = useMemo<SearchSuggestion[]>(() => {
     if (!isFocused) return [];
     const raw = inputValue.trim();
@@ -287,11 +314,12 @@ export const AddressBar: React.FC<AddressBarProps> = ({
       list.push(item);
     };
 
-    // 1. Direct URL / Domain completion
     const looksLikeDomain =
       !q.includes(' ') &&
       (/^(https?|orvix|mandal|chrome):\/\//i.test(q) ||
         /^[a-z0-9-]+(\.[a-z0-9-]+)+(\/.*)?$/i.test(q));
+
+    // 1. Top row: Direct URL (if typed input is a URL/domain) OR the user's exact typed search query
     if (looksLikeDomain) {
       const normalized = /^(https?|orvix|mandal|chrome):\/\//i.test(raw)
         ? raw
@@ -304,28 +332,33 @@ export const AddressBar: React.FC<AddressBarProps> = ({
         fillText: raw,
         actionValue: normalized,
       });
+    } else {
+      pushUnique({
+        id: `query-main-${q}`,
+        kind: 'query',
+        title: raw,
+        subtitle: `Search with ${searchEngine.name}`,
+        fillText: raw,
+        actionValue: raw,
+      });
     }
 
-    // 2. Popular site / internal URL domain matches
-    for (const site of POPULAR_SUGGESTION_SITES) {
-      if (
-        site.domain.toLowerCase().includes(q) ||
-        site.title.toLowerCase().includes(q)
-      ) {
-        pushUnique({
-          id: `site-${site.url}`,
-          kind: 'url',
-          title: site.domain,
-          subtitle: site.title,
-          fillText: site.domain,
-          actionValue: site.url,
-        });
-        if (list.length >= 3) break;
-      }
+    // 2. Live Google Autocomplete suggestions
+    for (const phrase of remoteSuggestions) {
+      if (list.length >= 6) break;
+      if (phrase.toLowerCase() === q) continue;
+      pushUnique({
+        id: `google-suggest-${phrase.toLowerCase()}`,
+        kind: 'query',
+        title: phrase,
+        fillText: phrase,
+        actionValue: phrase,
+      });
     }
 
     // 3. Matching Bookmarks
     for (const bm of bookmarks) {
+      if (list.length >= 8) break;
       if (
         bm.title.toLowerCase().includes(q) ||
         bm.url.toLowerCase().includes(q)
@@ -338,12 +371,12 @@ export const AddressBar: React.FC<AddressBarProps> = ({
           fillText: bm.url,
           actionValue: bm.url,
         });
-        if (list.length >= 5) break;
       }
     }
 
     // 4. Matching Browsing History
     for (const h of history) {
+      if (list.length >= 8) break;
       if (
         h.title.toLowerCase().includes(q) ||
         h.url.toLowerCase().includes(q)
@@ -356,40 +389,29 @@ export const AddressBar: React.FC<AddressBarProps> = ({
           fillText: h.url,
           actionValue: h.url,
         });
-        if (list.length >= 6) break;
       }
     }
 
-    // 5. Primary Search Query row
-    if (!looksLikeDomain) {
-      pushUnique({
-        id: `query-main-${q}`,
-        kind: 'query',
-        title: raw,
-        subtitle: `Search with ${searchEngine.name}`,
-        fillText: raw,
-        actionValue: raw,
-      });
-    }
-
-    // 6. Predictive / Trending query completions
-    if (!looksLikeDomain && raw.length >= 2) {
-      for (const suffix of PREDICTIVE_SUFFIXES) {
-        if (list.length >= 7) break;
-        if (q.includes(suffix)) continue;
-        const phrase = `${raw} ${suffix}`;
+    // 5. Popular site / internal URL domain matches
+    for (const site of POPULAR_SUGGESTION_SITES) {
+      if (list.length >= 8) break;
+      if (
+        site.domain.toLowerCase().includes(q) ||
+        site.title.toLowerCase().includes(q)
+      ) {
         pushUnique({
-          id: `trend-${phrase}`,
-          kind: 'trending',
-          title: phrase,
-          fillText: phrase,
-          actionValue: phrase,
+          id: `site-${site.url}`,
+          kind: 'url',
+          title: site.domain,
+          subtitle: site.title,
+          fillText: site.domain,
+          actionValue: site.url,
         });
       }
     }
 
-    return list.slice(0, 7);
-  }, [isFocused, inputValue, bookmarks, history, searchEngine.name]);
+    return list.slice(0, 8);
+  }, [isFocused, inputValue, remoteSuggestions, bookmarks, history, searchEngine.name]);
 
   const handleFocus = () => {
     setIsFocused(true);
@@ -989,8 +1011,6 @@ export const AddressBar: React.FC<AddressBarProps> = ({
                         <History className="w-3.5 h-3.5 text-slate-400" />
                       ) : item.kind === 'url' ? (
                         <Globe className="w-3.5 h-3.5 text-teal-400" />
-                      ) : item.kind === 'trending' ? (
-                        <TrendingUp className="w-3.5 h-3.5 text-emerald-400" />
                       ) : (
                         <Search className="w-3.5 h-3.5 text-slate-400" />
                       )}

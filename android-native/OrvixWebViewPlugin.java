@@ -62,6 +62,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -76,6 +77,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.json.JSONArray;
 import org.json.JSONException;
 
 /**
@@ -432,6 +434,7 @@ public class OrvixWebViewPlugin extends Plugin {
     public void load() {
         super.load();
         activeInstance = this;
+        ioExecutor.execute(streamProxy::ensureStarted);
     }
 
     public static boolean handleFullscreenBack() {
@@ -3260,9 +3263,15 @@ public class OrvixWebViewPlugin extends Plugin {
         final String mimeType = call.getString("mimeType", "");
         final String format = call.getString("format", "");
 
+        String fallbackReferer = activeTabId != null
+            ? tabCurrentUrls.getOrDefault(activeTabId, "")
+            : "";
+        if ((fallbackReferer == null || fallbackReferer.trim().isEmpty()) && customReferer != null) {
+            fallbackReferer = customReferer.trim();
+        }
         final String effectiveReferer = (referer != null && !referer.trim().isEmpty())
             ? referer.trim()
-            : (activeTabId != null ? tabCurrentUrls.getOrDefault(activeTabId, "") : "");
+            : fallbackReferer;
         final String effectiveUa = (providedUa != null && !providedUa.trim().isEmpty())
             ? providedUa.trim()
             : resolveUserAgentForTab(activeTabId);
@@ -3292,6 +3301,78 @@ public class OrvixWebViewPlugin extends Plugin {
             streamProxy.releaseProxyUrl(proxyUrl);
         }
         call.resolve();
+    }
+
+    @PluginMethod
+    public void fetchSearchSuggestions(PluginCall call) {
+        final String rawQuery = call.getString("query", "");
+        final String trimmed = rawQuery != null ? rawQuery.trim() : "";
+        if (trimmed.isEmpty()) {
+            JSObject emptyRes = new JSObject();
+            emptyRes.put("suggestions", new JSArray());
+            call.resolve(emptyRes);
+            return;
+        }
+
+        ioExecutor.execute(() -> {
+            JSArray out = new JSArray();
+            HttpURLConnection conn = null;
+            try {
+                String encoded = URLEncoder.encode(trimmed, "UTF-8");
+                String endpoint =
+                    "https://suggestqueries.google.com/complete/search?client=firefox&q=" + encoded;
+                conn = (HttpURLConnection) new URL(endpoint).openConnection();
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(4000);
+                conn.setReadTimeout(4000);
+                conn.setInstanceFollowRedirects(true);
+                conn.setRequestProperty("Accept", "application/json, text/plain, */*");
+                conn.setRequestProperty("User-Agent", DEFAULT_MOBILE_UA);
+
+                int status = conn.getResponseCode();
+                if (status >= 200 && status < 300) {
+                    try (
+                        InputStream in = conn.getInputStream();
+                        ByteArrayOutputStream baos = new ByteArrayOutputStream()
+                    ) {
+                        byte[] buf = new byte[4096];
+                        int n;
+                        int total = 0;
+                        int maxBytes = 256 * 1024;
+                        while ((n = in.read(buf)) != -1) {
+                            total += n;
+                            if (total > maxBytes) break;
+                            baos.write(buf, 0, n);
+                        }
+                        String body = baos.toString(StandardCharsets.UTF_8.name());
+                        JSONArray root = new JSONArray(body);
+                        JSONArray list = root.optJSONArray(1);
+                        if (list != null) {
+                            Set<String> seen = new HashSet<>();
+                            for (int i = 0; i < list.length() && out.length() < 10; i++) {
+                                String item = list.optString(i, "").trim();
+                                if (!item.isEmpty()) {
+                                    String key = item.toLowerCase(Locale.ROOT);
+                                    if (seen.add(key)) {
+                                        out.put(item);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+                // Fail gracefully offline or on transient network errors
+            } finally {
+                if (conn != null) {
+                    conn.disconnect();
+                }
+            }
+
+            JSObject res = new JSObject();
+            res.put("suggestions", out);
+            call.resolve(res);
+        });
     }
 
     @PluginMethod

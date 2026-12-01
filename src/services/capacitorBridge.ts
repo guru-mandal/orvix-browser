@@ -130,6 +130,9 @@ interface CapacitorWindow extends Window {
         releasePreviewProxyUrl?: (options: {
           proxyUrl: string;
         }) => Promise<void>;
+        fetchSearchSuggestions?: (options: {
+          query: string;
+        }) => Promise<{ suggestions?: string[] }>;
         setAdBlockEnabled: (options: {
           enabled: boolean;
           blockPopups?: boolean;
@@ -1323,6 +1326,36 @@ export async function releaseNativePreviewProxyUrl(
     } catch {
       // Ignore cleanup errors
     }
+  }
+}
+
+export async function fetchSearchSuggestions(query: string): Promise<string[]> {
+  const trimmed = query.trim();
+  if (!trimmed) return [];
+
+  const win = window as CapacitorWindow;
+  const webViewPlugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (!webViewPlugin?.fetchSearchSuggestions) {
+    return [];
+  }
+
+  try {
+    const res = await webViewPlugin.fetchSearchSuggestions({ query: trimmed });
+    const rawList = Array.isArray(res?.suggestions) ? res.suggestions : [];
+    const seen = new Set<string>();
+    const results: string[] = [];
+    for (const item of rawList) {
+      if (typeof item !== 'string') continue;
+      const clean = item.trim();
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      results.push(clean);
+    }
+    return results;
+  } catch {
+    return [];
   }
 }
 

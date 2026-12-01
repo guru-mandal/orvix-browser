@@ -37,10 +37,14 @@ import java.util.regex.Pattern;
  */
 public final class OrvixStreamProxy {
 
-    private static final int MAX_SESSIONS = 256;
+    private static final int MAX_SESSIONS = 8192;
     private static final int MAX_REDIRECTS = 5;
     private static final int MAX_PLAYLIST_BYTES = 4 * 1024 * 1024;
     private static final Pattern HLS_URI_ATTR_PATTERN = Pattern.compile("URI=\"([^\"]+)\"");
+    private static final Pattern CONTENT_RANGE_PATTERN = Pattern.compile(
+        "bytes\\s+(\\d+)-(\\d+)/(\\d+|\\*)",
+        Pattern.CASE_INSENSITIVE
+    );
 
     private static final class StreamSession {
         final String token;
@@ -177,11 +181,7 @@ public final class OrvixStreamProxy {
             hlsFlag
         );
         sessions.put(token, session);
-
-        if (hlsFlag) {
-            return "http://127.0.0.1:" + port + "/hls/" + token + ".m3u8";
-        }
-        return "http://127.0.0.1:" + port + "/stream/" + token;
+        return "http://127.0.0.1:" + port + "/proxy?id=" + token;
     }
 
     public void releaseProxyUrl(String proxyUrl) {
@@ -432,6 +432,34 @@ public final class OrvixStreamProxy {
 
             String finalUrl = conn.getURL() != null ? conn.getURL().toString() : session.url;
             String contentType = resolveMimeType(conn.getContentType(), session.mimeType, finalUrl);
+
+            // If upstream returns an HLS manifest even when the URL did not end with .m3u8,
+            // rewrite playlist segment/variant URLs on the fly through this proxy.
+            if (
+                !isHead &&
+                (rangeHeader == null || rangeHeader.isEmpty()) &&
+                status >= 200 &&
+                status < 300 &&
+                isHlsContentType(contentType)
+            ) {
+                byte[] rawBytes = readLimitedBytes(conn.getInputStream(), MAX_PLAYLIST_BYTES);
+                String text = new String(rawBytes, StandardCharsets.UTF_8);
+                byte[] payload = text.trim().startsWith("#EXTM3U")
+                    ? rewriteHlsPlaylist(text, finalUrl, session).getBytes(StandardCharsets.UTF_8)
+                    : rawBytes;
+                StringBuilder hlsHdr = new StringBuilder();
+                hlsHdr.append("HTTP/1.1 200 OK\r\n");
+                appendCorsHeaders(hlsHdr);
+                hlsHdr.append("Content-Type: application/vnd.apple.mpegurl\r\n");
+                hlsHdr.append("Content-Length: ").append(payload.length).append("\r\n");
+                hlsHdr.append("Cache-Control: no-store\r\n");
+                hlsHdr.append("Connection: close\r\n\r\n");
+                out.write(hlsHdr.toString().getBytes(StandardCharsets.US_ASCII));
+                out.write(payload);
+                out.flush();
+                return;
+            }
+
             long contentLength = -1L;
             String clHeader = conn.getHeaderField("Content-Length");
             if (clHeader != null) {
@@ -442,6 +470,20 @@ public final class OrvixStreamProxy {
                 }
             }
             String contentRange = conn.getHeaderField("Content-Range");
+            if (contentLength < 0 && contentRange != null && !contentRange.isEmpty()) {
+                Matcher crMatcher = CONTENT_RANGE_PATTERN.matcher(contentRange.trim());
+                if (crMatcher.find()) {
+                    try {
+                        long start = Long.parseLong(crMatcher.group(1));
+                        long end = Long.parseLong(crMatcher.group(2));
+                        if (end >= start) {
+                            contentLength = (end - start) + 1L;
+                        }
+                    } catch (NumberFormatException ignored) {
+                        // Ignore
+                    }
+                }
+            }
             String acceptRanges = conn.getHeaderField("Accept-Ranges");
 
             StringBuilder hdr = new StringBuilder();
@@ -643,6 +685,12 @@ public final class OrvixStreamProxy {
         return path.endsWith(".m3u8") || lower.contains("format=m3u8");
     }
 
+    private static boolean isHlsContentType(String contentType) {
+        if (contentType == null) return false;
+        String lower = contentType.toLowerCase(Locale.ROOT);
+        return lower.contains("mpegurl") || lower.contains("vnd.apple.mpegurl");
+    }
+
     private static String resolveMimeType(String upstreamCt, String hintMime, String url) {
         String cleanUp = upstreamCt != null ? upstreamCt.trim() : "";
         int semi = cleanUp.indexOf(';');
@@ -667,27 +715,58 @@ public final class OrvixStreamProxy {
         int q = path.indexOf('?');
         if (q >= 0) path = path.substring(0, q);
         if (path.endsWith(".m3u8")) return "application/vnd.apple.mpegurl";
-        if (path.endsWith(".m4a")) return "audio/mp4";
+        if (path.endsWith(".m4a") || path.endsWith(".mp4a")) return "audio/mp4";
         if (path.endsWith(".mp3")) return "audio/mpeg";
         if (path.endsWith(".aac")) return "audio/aac";
+        if (path.endsWith(".wav")) return "audio/wav";
+        if (path.endsWith(".flac")) return "audio/flac";
         if (path.endsWith(".ogg") || path.endsWith(".opus")) return "audio/ogg";
         if (path.endsWith(".webm")) return "video/webm";
         if (path.endsWith(".ts")) return "video/mp2t";
-        if (path.endsWith(".mp4") || path.endsWith(".m4v")) return "video/mp4";
+        if (path.endsWith(".mov")) return "video/quicktime";
+        if (path.endsWith(".mp4") || path.endsWith(".m4v") || path.endsWith(".m4s")) return "video/mp4";
         return !cleanUp.isEmpty() ? cleanUp : "application/octet-stream";
     }
 
     private static String extractTokenFromPath(String pathOrUrl) {
         if (pathOrUrl == null || pathOrUrl.isEmpty()) return null;
-        String path = pathOrUrl;
-        int schemeIdx = path.indexOf("://");
+        String pathAndQuery = pathOrUrl;
+        int schemeIdx = pathAndQuery.indexOf("://");
         if (schemeIdx >= 0) {
-            int slash = path.indexOf('/', schemeIdx + 3);
-            path = slash >= 0 ? path.substring(slash) : "";
+            int slash = pathAndQuery.indexOf('/', schemeIdx + 3);
+            pathAndQuery = slash >= 0 ? pathAndQuery.substring(slash) : "";
         }
-        int q = path.indexOf('?');
-        if (q >= 0) path = path.substring(0, q);
 
+        String path = pathAndQuery;
+        String query = "";
+        int q = pathAndQuery.indexOf('?');
+        if (q >= 0) {
+            path = pathAndQuery.substring(0, q);
+            query = pathAndQuery.substring(q + 1);
+            int hash = query.indexOf('#');
+            if (hash >= 0) {
+                query = query.substring(0, hash);
+            }
+        }
+
+        // Primary format: /proxy?id=<streamId>
+        if ("/proxy".equals(path) && !query.isEmpty()) {
+            String[] pairs = query.split("&");
+            for (String pair : pairs) {
+                int eq = pair.indexOf('=');
+                if (eq > 0) {
+                    String key = pair.substring(0, eq).trim();
+                    if ("id".equals(key)) {
+                        String val = Uri.decode(pair.substring(eq + 1).trim());
+                        if (val != null && !val.isEmpty() && !val.contains("/")) {
+                            return val;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Backward-compatible path formats: /stream/<token> and /hls/<token>.m3u8
         String seg = null;
         if (path.startsWith("/stream/")) {
             seg = path.substring("/stream/".length());
@@ -725,12 +804,12 @@ public final class OrvixStreamProxy {
             }
         }
         if (sessions.size() >= MAX_SESSIONS) {
-            // Remove oldest entries down to half capacity
+            java.util.List<Map.Entry<String, StreamSession>> entries =
+                new java.util.ArrayList<>(sessions.entrySet());
+            entries.sort((a, b) -> Long.compare(a.getValue().createdAt, b.getValue().createdAt));
             int toRemove = sessions.size() - (MAX_SESSIONS / 2);
-            Iterator<String> keyIt = sessions.keySet().iterator();
-            while (keyIt.hasNext() && toRemove > 0) {
-                keyIt.next();
-                keyIt.remove();
+            for (int i = 0; i < entries.size() && toRemove > 0; i++) {
+                sessions.remove(entries.get(i).getKey());
                 toRemove--;
             }
         }
