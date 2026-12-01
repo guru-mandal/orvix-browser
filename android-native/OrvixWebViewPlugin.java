@@ -155,31 +155,47 @@ public class OrvixWebViewPlugin extends Plugin {
         "},true);" +
         "})();";
 
+    private static final long MIN_SNIFFED_VIDEO_BYTES = 100L * 1024L;
+
     /**
-     * Lightweight media sniffer observer injected on webpages to detect playable `<video>` sources,
-     * `<source>` tags, and passive XHR/Fetch `.mp4`/`.m3u8`/`.webm`/`.mpd` video streams.
+     * Universal 1DM-style media grabber observer injected across every webpage.
+     * Hooks <audio>, <video>, new Audio(), fetch(), XMLHttpRequest, and Performance API
+     * to detect playable audio & video streams (.mp4, .m4a, .mp3, .aac, .m3u8, .webm, .ogg,
+     * googlevideo playback streams, and audio/* or video/* content types) as soon as media plays.
      */
     private static final String VIDEO_SNIFFER_HELPER_JS =
         "(function(){" +
         "if(window.__ORVIX_VIDEO_SNIFFER__)return;window.__ORVIX_VIDEO_SNIFFER__=true;" +
         "var seen=new Set();" +
-        "var mediaRe=/\\.(mp4|m3u8|webm|mpd|mov|mkv)(\\?|#|$)/i;" +
-        "var skipRe=/\\.(ts|m4s|vtt|srt|jpg|jpeg|png|webp|gif|svg|css|js)(\\?|#|$)/i;" +
+        "var mediaRe=/\\.(mp4|m4a|mp3|aac|m3u8|webm|ogg|opus|m4v|mov|mkv|flac|wav)(\\?|#|$)/i;" +
+        "var ytRe=/googlevideo\\.com\\/videoplayback/i;" +
+        "var skipRe=/\\.(ts|m4s|vtt|srt|jpg|jpeg|png|webp|gif|svg|css|js|woff2?|ttf|ico)(\\?|#|$)/i;" +
+        "function isMediaMime(m){" +
+        "if(!m)return false;var ml=String(m).toLowerCase();" +
+        "return ml.indexOf('audio/')===0||ml.indexOf('video/')===0||ml.indexOf('mpegurl')!==-1||ml.indexOf('x-mpegurl')!==-1;" +
+        "}" +
         "function detectFmt(u,m){" +
-        "var l=(u||'').toLowerCase();var ml=(m||'').toLowerCase();" +
-        "if(l.indexOf('.m3u8')!==-1||ml.indexOf('mpegurl')!==-1)return 'HLS/M3U8';" +
-        "if(l.indexOf('.mpd')!==-1||ml.indexOf('dash+xml')!==-1)return 'DASH';" +
-        "if(l.indexOf('.webm')!==-1||ml.indexOf('webm')!==-1)return 'WEBM';" +
-        "if(l.indexOf('.mkv')!==-1||ml.indexOf('matroska')!==-1)return 'MKV';" +
+        "var l=(u||'').toLowerCase();var p=l.split('?')[0].split('#')[0];var ml=(m||'').toLowerCase();" +
+        "if(p.endsWith('.m3u8')||l.indexOf('format=m3u8')!==-1||ml.indexOf('mpegurl')!==-1)return 'M3U8';" +
+        "if(p.endsWith('.m4a')||ml.indexOf('audio/mp4')!==-1||ml.indexOf('audio/x-m4a')!==-1)return 'M4A';" +
+        "if(p.endsWith('.mp3')||ml.indexOf('audio/mpeg')!==-1)return 'MP3';" +
+        "if(p.endsWith('.aac')||ml.indexOf('audio/aac')!==-1)return 'AAC';" +
+        "if(p.endsWith('.ogg')||p.endsWith('.opus')||ml.indexOf('audio/ogg')!==-1||ml.indexOf('audio/opus')!==-1)return 'OGG';" +
+        "if(p.endsWith('.webm')||ml.indexOf('webm')!==-1)return 'WEBM';" +
+        "if(p.endsWith('.mkv')||ml.indexOf('matroska')!==-1)return 'MKV';" +
+        "if(ml.indexOf('audio/')===0||l.indexOf('mime=audio')!==-1)return 'M4A';" +
         "return 'MP4';" +
         "}" +
         "function report(rawUrl,mime,quality){" +
         "if(!rawUrl||typeof rawUrl!=='string')return;" +
         "var u=rawUrl.trim();" +
+        "try{u=new URL(u,location.href).href;}catch(e){}" +
         "if(!/^https?:\\/\\//i.test(u))return;" +
         "if(skipRe.test(u))return;" +
-        "if(!mediaRe.test(u)&&(!mime||mime.toLowerCase().indexOf('video/')!==0&&mime.toLowerCase().indexOf('mpegurl')===-1))return;" +
-        "if(seen.has(u))return;seen.add(u);" +
+        "var isYt=ytRe.test(u);" +
+        "if(!isYt&&!mediaRe.test(u)&&!isMediaMime(mime))return;" +
+        "var key=isYt?u.replace(/([?&])(range|rn|rbuf|alr|cpn|ump|srfvp)=[^&]*/gi,''):u;" +
+        "if(seen.has(key))return;seen.add(key);" +
         "try{" +
         "if(window.OrvixMediaBridge&&window.OrvixMediaBridge.onVideoDetected){" +
         "window.OrvixMediaBridge.onVideoDetected(u,detectFmt(u,mime),quality||'',document.title||'',mime||'');" +
@@ -187,23 +203,64 @@ public class OrvixWebViewPlugin extends Plugin {
         "}catch(e){}" +
         "}" +
         "function scanNode(v){" +
-        "if(!v||v.tagName!=='VIDEO')return;" +
-        "var q=v.videoHeight?(v.videoHeight+'p'):'';" +
-        "if(v.currentSrc&&/^https?:\\/\\//i.test(v.currentSrc))report(v.currentSrc,'video/mp4',q);" +
-        "if(v.src&&/^https?:\\/\\//i.test(v.src))report(v.src,'video/mp4',q);" +
+        "if(!v||(v.tagName!=='VIDEO'&&v.tagName!=='AUDIO'))return;" +
+        "var isAudio=v.tagName==='AUDIO';" +
+        "var q=!isAudio&&v.videoHeight?(v.videoHeight+'p'):'';" +
+        "var defMime=isAudio?'audio/mp4':'video/mp4';" +
+        "if(v.currentSrc&&/^https?:\\/\\//i.test(v.currentSrc))report(v.currentSrc,defMime,q);" +
+        "if(v.src&&/^https?:\\/\\//i.test(v.src))report(v.src,defMime,q);" +
         "var srcs=v.querySelectorAll('source[src]');" +
         "for(var i=0;i<srcs.length;i++){" +
         "var s=srcs[i];" +
         "var su=s.src||s.getAttribute('src')||'';" +
         "var sq=s.getAttribute('label')||s.getAttribute('size')||s.getAttribute('res')||q;" +
-        "report(su,s.getAttribute('type')||'video/mp4',sq);" +
+        "report(su,s.getAttribute('type')||defMime,sq);" +
         "}" +
+        "}" +
+        "function scanPerf(){" +
+        "try{" +
+        "if(!performance||!performance.getEntriesByType)return;" +
+        "var entries=performance.getEntriesByType('resource');" +
+        "for(var i=Math.max(0,entries.length-80);i<entries.length;i++){" +
+        "var name=entries[i]&&entries[i].name;" +
+        "if(name&&(ytRe.test(name)||mediaRe.test(name))&&!skipRe.test(name))report(name,'','');" +
+        "}" +
+        "}catch(e){}" +
         "}" +
         "function scanAll(){" +
-        "try{var vs=document.querySelectorAll('video');for(var i=0;i<vs.length;i++)scanNode(vs[i]);}catch(e){}" +
+        "try{" +
+        "var vs=document.querySelectorAll('video,audio');" +
+        "for(var i=0;i<vs.length;i++)scanNode(vs[i]);" +
+        "scanPerf();" +
+        "}catch(e){}" +
         "}" +
-        "document.addEventListener('loadedmetadata',function(e){if(e.target&&e.target.tagName==='VIDEO')scanNode(e.target);},true);" +
-        "document.addEventListener('play',function(e){if(e.target&&e.target.tagName==='VIDEO')scanNode(e.target);},true);" +
+        "try{" +
+        "var OrigAudio=window.Audio;" +
+        "if(typeof OrigAudio==='function'){" +
+        "window.Audio=function(src){" +
+        "var inst=new OrigAudio(src);" +
+        "try{if(src)report(String(src),'audio/mp4','');}catch(e){}" +
+        "try{" +
+        "inst.addEventListener('play',function(){if(inst.currentSrc||inst.src)report(inst.currentSrc||inst.src,'audio/mp4','');});" +
+        "inst.addEventListener('loadedmetadata',function(){if(inst.currentSrc||inst.src)report(inst.currentSrc||inst.src,'audio/mp4','');});" +
+        "}catch(e){}" +
+        "return inst;" +
+        "};" +
+        "window.Audio.prototype=OrigAudio.prototype;" +
+        "}" +
+        "}catch(e){}" +
+        "try{" +
+        "var origPlay=HTMLMediaElement.prototype.play;" +
+        "if(typeof origPlay==='function'){" +
+        "HTMLMediaElement.prototype.play=function(){" +
+        "try{scanNode(this);scanPerf();}catch(e){}" +
+        "return origPlay.apply(this,arguments);" +
+        "};" +
+        "}" +
+        "}catch(e){}" +
+        "['loadedmetadata','loadeddata','canplay','play'].forEach(function(ev){" +
+        "document.addEventListener(ev,function(e){if(e.target&&(e.target.tagName==='VIDEO'||e.target.tagName==='AUDIO')){scanNode(e.target);scanPerf();}},true);" +
+        "});" +
         "try{" +
         "var mo=new MutationObserver(function(){scanAll();});" +
         "if(document.documentElement)mo.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src']});" +
@@ -212,21 +269,51 @@ public class OrvixWebViewPlugin extends Plugin {
         "var origFetch=window.fetch;" +
         "if(typeof origFetch==='function'){" +
         "window.fetch=function(input,init){" +
+        "var reqUrl='';" +
         "try{" +
-        "var fu=typeof input==='string'?input:(input&&input.url?input.url:'');" +
-        "if(fu&&mediaRe.test(fu)&&!skipRe.test(fu))report(new URL(fu,location.href).href,'','');" +
+        "reqUrl=typeof input==='string'?input:(input&&input.url?input.url:'');" +
+        "if(reqUrl&&(ytRe.test(reqUrl)||mediaRe.test(reqUrl))&&!skipRe.test(reqUrl))report(reqUrl,'','');" +
         "}catch(e){}" +
-        "return origFetch.apply(this,arguments);" +
+        "var p=origFetch.apply(this,arguments);" +
+        "try{" +
+        "if(p&&typeof p.then==='function'){" +
+        "p.then(function(resp){" +
+        "try{" +
+        "if(!resp||!resp.headers)return;" +
+        "var ct=resp.headers.get('content-type')||'';" +
+        "var ru=resp.url||reqUrl;" +
+        "if(ru&&isMediaMime(ct)&&!skipRe.test(ru))report(ru,ct.split(';')[0].trim(),'');" +
+        "}catch(e){}" +
+        "}).catch(function(){});" +
+        "}" +
+        "}catch(e){}" +
+        "return p;" +
         "};" +
         "}" +
         "}catch(e){}" +
         "try{" +
         "var origOpen=XMLHttpRequest.prototype.open;" +
+        "var origSend=XMLHttpRequest.prototype.send;" +
         "XMLHttpRequest.prototype.open=function(method,url){" +
         "try{" +
-        "if(typeof url==='string'&&mediaRe.test(url)&&!skipRe.test(url))report(new URL(url,location.href).href,'','');" +
+        "this.__orvixUrl=typeof url==='string'?url:'';" +
+        "if(this.__orvixUrl&&(ytRe.test(this.__orvixUrl)||mediaRe.test(this.__orvixUrl))&&!skipRe.test(this.__orvixUrl))report(this.__orvixUrl,'','');" +
         "}catch(e){}" +
         "return origOpen.apply(this,arguments);" +
+        "};" +
+        "XMLHttpRequest.prototype.send=function(){" +
+        "try{" +
+        "this.addEventListener('readystatechange',function(){" +
+        "try{" +
+        "if(this.readyState>=2){" +
+        "var ct=this.getResponseHeader('content-type')||'';" +
+        "var ru=this.responseURL||this.__orvixUrl||'';" +
+        "if(ru&&isMediaMime(ct)&&!skipRe.test(ru))report(ru,ct.split(';')[0].trim(),'');" +
+        "}" +
+        "}catch(e){}" +
+        "});" +
+        "}catch(e){}" +
+        "return origSend.apply(this,arguments);" +
         "};" +
         "}catch(e){}" +
         "scanAll();" +
@@ -235,7 +322,6 @@ public class OrvixWebViewPlugin extends Plugin {
 
     private FrameLayout hostContainer;
     private FrameLayout fullscreenContainer;
-    private TextView videoFabView;
     private View customFullscreenView;
     private WebChromeClient.CustomViewCallback customFullscreenCallback;
 
@@ -440,69 +526,11 @@ public class OrvixWebViewPlugin extends Plugin {
         hostContainer.setVisibility(View.GONE);
         ViewGroup.MarginLayoutParams lp = new ViewGroup.MarginLayoutParams(1, 1);
         parent.addView(hostContainer, lp);
-        ensureVideoFabOnUiThread();
         applyBoundsOnUiThread(lastX, lastY, lastWidth, lastHeight);
     }
 
-    private void ensureVideoFabOnUiThread() {
-        if (hostContainer == null || videoFabView != null) return;
-        float density = getContext().getResources().getDisplayMetrics().density;
-        TextView pill = new TextView(getContext());
-        pill.setText("\u2193 Download Video");
-        pill.setTextColor(Color.parseColor("#F1F5F9"));
-        pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        pill.setTypeface(Typeface.DEFAULT_BOLD);
-        int padH = Math.round(16f * density);
-        int padV = Math.round(10f * density);
-        pill.setPadding(padH, padV, padH, padV);
-
-        GradientDrawable bg = new GradientDrawable();
-        bg.setShape(GradientDrawable.RECTANGLE);
-        bg.setCornerRadius(24f * density);
-        bg.setColor(Color.parseColor("#EE161B1F"));
-        bg.setStroke(Math.max(1, Math.round(1.2f * density)), Color.parseColor("#10B981"));
-        pill.setBackground(bg);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            pill.setElevation(10f * density);
-        }
-        pill.setClickable(true);
-        pill.setFocusable(true);
-        pill.setVisibility(View.GONE);
-        pill.setOnClickListener(v -> {
-            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-            String tid = activeTabId != null ? activeTabId : "";
-            String pageUrl = tid.isEmpty() ? "" : tabCurrentUrls.getOrDefault(tid, "");
-            JSObject payload = new JSObject();
-            payload.put("tabId", tid);
-            payload.put("pageUrl", pageUrl != null ? pageUrl : "");
-            notifyListeners("videoFabClicked", payload);
-        });
-
-        FrameLayout.LayoutParams fabLp = new FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        fabLp.gravity = Gravity.BOTTOM | Gravity.END;
-        fabLp.rightMargin = Math.round(16f * density);
-        fabLp.bottomMargin = Math.round(18f * density);
-        hostContainer.addView(pill, fabLp);
-        videoFabView = pill;
-    }
-
     private void updateVideoFabVisibilityOnUiThread() {
-        if (videoFabView == null || hostContainer == null) return;
-        boolean shouldShow = false;
-        if (streamSnifferEnabled && !overlayOpen && isContainerVisible && activeTabId != null) {
-            Set<String> sniffed = tabSniffedVideos.get(activeTabId);
-            String currentUrl = tabCurrentUrls.get(activeTabId);
-            if ((sniffed != null && !sniffed.isEmpty()) || isSupportedVideoPlatformUrl(currentUrl)) {
-                shouldShow = true;
-            }
-        }
-        videoFabView.setVisibility(shouldShow ? View.VISIBLE : View.GONE);
-        if (shouldShow) {
-            hostContainer.bringChildToFront(videoFabView);
-        }
+        // 1DM-style live red toolbar badge replaces the floating pill overlay
     }
 
     private void applyBoundsOnUiThread(float x, float y, float width, float height) {
@@ -632,9 +660,9 @@ public class OrvixWebViewPlugin extends Plugin {
                         }
                     }
 
-                    // Passive Smart Video Sniffer on allowed media requests
+                    // Passive Smart Video Sniffer on allowed media requests (captures headers too)
                     if (streamSnifferEnabled && !request.isForMainFrame()) {
-                        inspectNetworkVideoRequest(tabId, reqUrl);
+                        inspectNetworkVideoRequest(tabId, reqUrl, request.getRequestHeaders());
                     }
                 }
                 return super.shouldInterceptRequest(view, request);
@@ -694,7 +722,16 @@ public class OrvixWebViewPlugin extends Plugin {
                 }
                 String prevUrl = tabCurrentUrls.get(tabId);
                 if (prevUrl != null && !prevUrl.equals(url)) {
-                    tabSniffedVideos.remove(tabId);
+                    String prevHost = tabCurrentHosts.get(tabId);
+                    String nextHost = null;
+                    try {
+                        nextHost = Uri.parse(url).getHost();
+                    } catch (Exception ignored) {
+                        nextHost = null;
+                    }
+                    if (prevHost != null && nextHost != null && !isSameSiteHost(prevHost, nextHost)) {
+                        tabSniffedVideos.remove(tabId);
+                    }
                 }
                 recordTabUrl(tabId, url);
                 updateVideoFabVisibilityOnUiThread();
@@ -713,10 +750,6 @@ public class OrvixWebViewPlugin extends Plugin {
                 super.doUpdateVisitedHistory(view, url, isReload);
                 if (url == null || url.isEmpty() || "about:blank".equalsIgnoreCase(url)) {
                     return;
-                }
-                String prevUrl = tabCurrentUrls.get(tabId);
-                if (prevUrl != null && !prevUrl.equals(url)) {
-                    tabSniffedVideos.remove(tabId);
                 }
                 recordTabUrl(tabId, url);
                 updateVideoFabVisibilityOnUiThread();
@@ -1252,7 +1285,16 @@ public class OrvixWebViewPlugin extends Plugin {
             final String mimeType
         ) {
             if (!streamSnifferEnabled || url == null || url.trim().isEmpty()) return;
-            registerDetectedVideoStream(tabId, url.trim(), format, quality, title, mimeType);
+            inspectAndRegisterMediaStream(
+                tabId,
+                url.trim(),
+                format,
+                quality,
+                title,
+                mimeType,
+                null,
+                false
+            );
         }
     }
 
@@ -1282,7 +1324,11 @@ public class OrvixWebViewPlugin extends Plugin {
         }
     }
 
-    private void inspectNetworkVideoRequest(final String tabId, final String reqUrl) {
+    private void inspectNetworkVideoRequest(
+        final String tabId,
+        final String reqUrl,
+        final Map<String, String> requestHeaders
+    ) {
         if (reqUrl == null || reqUrl.isEmpty()) return;
         String lower = reqUrl.toLowerCase(Locale.ROOT);
         if (!lower.startsWith("http://") && !lower.startsWith("https://")) return;
@@ -1294,7 +1340,7 @@ public class OrvixWebViewPlugin extends Plugin {
         int hIdx = pathPart.indexOf('#');
         if (hIdx >= 0) pathPart = pathPart.substring(0, hIdx);
 
-        // Ignore small HLS/DASH segment chunks and non-video assets
+        // Ignore small HLS/DASH segment chunks and non-media web assets
         if (
             pathPart.endsWith(".ts") ||
             pathPart.endsWith(".m4s") ||
@@ -1306,35 +1352,195 @@ public class OrvixWebViewPlugin extends Plugin {
             pathPart.endsWith(".jpg") ||
             pathPart.endsWith(".jpeg") ||
             pathPart.endsWith(".webp") ||
-            pathPart.endsWith(".gif")
+            pathPart.endsWith(".gif") ||
+            pathPart.endsWith(".svg") ||
+            pathPart.endsWith(".woff") ||
+            pathPart.endsWith(".woff2") ||
+            pathPart.endsWith(".ttf") ||
+            pathPart.endsWith(".ico") ||
+            pathPart.endsWith(".json") ||
+            pathPart.endsWith(".html") ||
+            pathPart.endsWith(".htm") ||
+            pathPart.endsWith(".xml")
         ) {
             return;
         }
 
+        boolean isGoogleVideoPlayback =
+            lower.contains("googlevideo.com/videoplayback") ||
+            (pathPart.endsWith("/videoplayback") &&
+                (lower.contains("itag=") || lower.contains("mime=")));
+
+        if (isGoogleVideoPlayback) {
+            inspectAndRegisterMediaStream(tabId, reqUrl, "", "", "", "", requestHeaders, false);
+            return;
+        }
+
         String format = null;
-        String mimeType = "video/mp4";
-        if (pathPart.endsWith(".mp4") || pathPart.endsWith(".m4v") || lower.contains("mime=video%2fmp4")) {
+        String mimeType = "";
+        boolean requiresContentTypeConfirm = false;
+
+        if (pathPart.endsWith(".m3u8") || lower.contains("format=m3u8")) {
+            format = "M3U8";
+            mimeType = "application/vnd.apple.mpegurl";
+        } else if (pathPart.endsWith(".m4a")) {
+            format = "M4A";
+            mimeType = "audio/mp4";
+        } else if (pathPart.endsWith(".mp3")) {
+            format = "MP3";
+            mimeType = "audio/mpeg";
+        } else if (pathPart.endsWith(".aac")) {
+            format = "AAC";
+            mimeType = "audio/aac";
+        } else if (pathPart.endsWith(".ogg") || pathPart.endsWith(".opus")) {
+            format = "OGG";
+            mimeType = "audio/ogg";
+        } else if (pathPart.endsWith(".flac") || pathPart.endsWith(".wav")) {
+            format = "AUDIO";
+            mimeType = pathPart.endsWith(".flac") ? "audio/flac" : "audio/wav";
+        } else if (lower.contains("mime=audio%2f") || lower.contains("mime=audio/")) {
+            format = "M4A";
+            mimeType = "audio/mp4";
+        } else if (
+            pathPart.endsWith(".mp4") ||
+            pathPart.endsWith(".m4v") ||
+            pathPart.endsWith(".mov") ||
+            lower.contains("mime=video%2fmp4") ||
+            lower.contains("mime=video/mp4")
+        ) {
             format = "MP4";
             mimeType = "video/mp4";
-        } else if (pathPart.endsWith(".m3u8") || lower.contains("format=m3u8")) {
-            format = "HLS/M3U8";
-            mimeType = "application/vnd.apple.mpegurl";
-        } else if (pathPart.endsWith(".webm") || lower.contains("mime=video%2fwebm")) {
+        } else if (
+            pathPart.endsWith(".webm") ||
+            lower.contains("mime=video%2fwebm") ||
+            lower.contains("mime=video/webm")
+        ) {
             format = "WEBM";
             mimeType = "video/webm";
-        } else if (pathPart.endsWith(".mpd")) {
-            format = "DASH";
-            mimeType = "application/dash+xml";
         } else if (pathPart.endsWith(".mkv")) {
             format = "MKV";
             mimeType = "video/x-matroska";
-        } else if (pathPart.endsWith(".mov")) {
-            format = "MP4";
-            mimeType = "video/quicktime";
+        } else {
+            // 1DM technique: HTML5 <audio>/<video> always send a Range header even for extensionless CDN URLs
+            String rangeHeader = findHeaderCaseInsensitive(requestHeaders, "Range");
+            if (rangeHeader != null && rangeHeader.toLowerCase(Locale.ROOT).startsWith("bytes=")) {
+                format = "";
+                requiresContentTypeConfirm = true;
+            }
         }
 
         if (format == null) return;
-        registerDetectedVideoStream(tabId, reqUrl, format, guessQualityFromUrl(reqUrl), "", mimeType);
+        inspectAndRegisterMediaStream(
+            tabId,
+            reqUrl,
+            format,
+            guessQualityFromUrl(reqUrl),
+            "",
+            mimeType,
+            requestHeaders,
+            requiresContentTypeConfirm
+        );
+    }
+
+    private static String stripRangeQueryParams(String rawUrl) {
+        if (rawUrl == null || rawUrl.isEmpty()) return "";
+        try {
+            Uri uri = Uri.parse(rawUrl);
+            Set<String> names = uri.getQueryParameterNames();
+            if (names == null || names.isEmpty()) return rawUrl;
+            Uri.Builder builder = uri.buildUpon().clearQuery();
+            for (String key : names) {
+                if (key == null) continue;
+                String lk = key.toLowerCase(Locale.ROOT);
+                // Remove chunk-range params so OrvixDownloadService downloads the full stream
+                if (
+                    "range".equals(lk) ||
+                    "rn".equals(lk) ||
+                    "rbuf".equals(lk) ||
+                    "alr".equals(lk) ||
+                    "ump".equals(lk) ||
+                    "srfvp".equals(lk)
+                ) {
+                    continue;
+                }
+                List<String> values = uri.getQueryParameters(key);
+                if (values != null) {
+                    for (String val : values) {
+                        builder.appendQueryParameter(key, val);
+                    }
+                }
+            }
+            return builder.build().toString();
+        } catch (Exception e) {
+            return rawUrl;
+        }
+    }
+
+    private static String guessQualityFromYouTubeItag(String itag) {
+        if (itag == null || itag.isEmpty()) return "";
+        switch (itag) {
+            case "18":
+                return "360p MP4";
+            case "22":
+                return "720p MP4";
+            case "37":
+                return "1080p MP4";
+            case "137":
+            case "299":
+            case "399":
+            case "248":
+            case "303":
+                return "1080p";
+            case "136":
+            case "298":
+            case "398":
+            case "247":
+            case "302":
+                return "720p";
+            case "135":
+            case "397":
+            case "244":
+                return "480p";
+            case "134":
+            case "396":
+            case "243":
+                return "360p";
+            case "133":
+            case "395":
+            case "242":
+                return "240p";
+            case "271":
+            case "400":
+                return "1440p";
+            case "313":
+            case "401":
+                return "2160p 4K";
+            case "140":
+                return "128k M4A";
+            case "141":
+                return "256k M4A";
+            case "139":
+                return "48k M4A";
+            case "251":
+                return "160k Opus";
+            case "250":
+                return "70k Opus";
+            case "249":
+                return "50k Opus";
+            default:
+                return "";
+        }
+    }
+
+    private static boolean isYouTubeAudioItag(String itag) {
+        return (
+            "139".equals(itag) ||
+            "140".equals(itag) ||
+            "141".equals(itag) ||
+            "249".equals(itag) ||
+            "250".equals(itag) ||
+            "251".equals(itag)
+        );
     }
 
     private static String guessQualityFromUrl(String url) {
@@ -1349,65 +1555,359 @@ public class OrvixWebViewPlugin extends Plugin {
         return "";
     }
 
-    private void registerDetectedVideoStream(
+    private static String findHeaderCaseInsensitive(Map<String, String> headers, String key) {
+        if (headers == null || key == null) return null;
+        for (Map.Entry<String, String> e : headers.entrySet()) {
+            if (e.getKey() != null && e.getKey().equalsIgnoreCase(key)) {
+                return e.getValue();
+            }
+        }
+        return null;
+    }
+
+    private static final class MediaProbeResult {
+        final long sizeBytes;
+        final String contentType;
+        final String contentDisposition;
+
+        MediaProbeResult(long sizeBytes, String contentType, String contentDisposition) {
+            this.sizeBytes = sizeBytes;
+            this.contentType = contentType;
+            this.contentDisposition = contentDisposition;
+        }
+    }
+
+    private static String normalizeMediaFormatBadge(String url, String rawFormat, String mimeType) {
+        String lowerUrl = url != null ? url.toLowerCase(Locale.ROOT) : "";
+        String pathOnly = lowerUrl;
+        int q = pathOnly.indexOf('?');
+        if (q >= 0) pathOnly = pathOnly.substring(0, q);
+        String lowerMime = mimeType != null ? mimeType.toLowerCase(Locale.ROOT) : "";
+        String upperFmt = rawFormat != null ? rawFormat.trim().toUpperCase(Locale.ROOT) : "";
+
+        if (
+            "M3U8".equals(upperFmt) ||
+            "HLS/M3U8".equals(upperFmt) ||
+            pathOnly.endsWith(".m3u8") ||
+            lowerMime.contains("mpegurl")
+        ) {
+            return "M3U8";
+        }
+        if ("M4A".equals(upperFmt) || pathOnly.endsWith(".m4a") || lowerMime.contains("audio/mp4") || lowerMime.contains("audio/x-m4a")) {
+            return "M4A";
+        }
+        if ("MP3".equals(upperFmt) || pathOnly.endsWith(".mp3") || lowerMime.contains("audio/mpeg")) {
+            return "MP3";
+        }
+        if ("AAC".equals(upperFmt) || pathOnly.endsWith(".aac") || lowerMime.contains("audio/aac")) {
+            return "AAC";
+        }
+        if ("OGG".equals(upperFmt) || pathOnly.endsWith(".ogg") || pathOnly.endsWith(".opus") || lowerMime.contains("audio/ogg") || lowerMime.contains("audio/opus")) {
+            return "OGG";
+        }
+        if ("WEBM".equals(upperFmt) || pathOnly.endsWith(".webm") || lowerMime.contains("webm")) {
+            return "WEBM";
+        }
+        if ("MKV".equals(upperFmt) || pathOnly.endsWith(".mkv") || lowerMime.contains("matroska")) {
+            return "MKV";
+        }
+        if (lowerMime.startsWith("audio/") || "AUDIO STREAM".equals(upperFmt) || "AUDIO".equals(upperFmt)) {
+            return "M4A";
+        }
+        return "MP4";
+    }
+
+    private static String deriveCleanMediaFilename(
+        String url,
+        String rawTitle,
+        String formatBadge,
+        String mimeType,
+        String contentDisposition
+    ) {
+        if (contentDisposition != null && !contentDisposition.trim().isEmpty()) {
+            String fromDisp = extractFilenameFromDisposition(contentDisposition, mimeType);
+            if (fromDisp != null && !fromDisp.trim().isEmpty() && !fromDisp.startsWith("orvix_file_")) {
+                return sanitizeFilename(fromDisp);
+            }
+        }
+        String ext = "mp4";
+        if ("M3U8".equals(formatBadge)) ext = "m3u8";
+        else if ("M4A".equals(formatBadge)) ext = "m4a";
+        else if ("MP3".equals(formatBadge)) ext = "mp3";
+        else if ("AAC".equals(formatBadge)) ext = "aac";
+        else if ("OGG".equals(formatBadge)) ext = "ogg";
+        else if ("WEBM".equals(formatBadge)) ext = "webm";
+        else if ("MKV".equals(formatBadge)) ext = "mkv";
+
+        try {
+            Uri uri = Uri.parse(url);
+            String lastSeg = uri.getLastPathSegment();
+            if (
+                lastSeg != null &&
+                !lastSeg.trim().isEmpty() &&
+                !"videoplayback".equalsIgnoreCase(lastSeg.trim()) &&
+                lastSeg.contains(".")
+            ) {
+                return sanitizeFilename(lastSeg.trim());
+            }
+        } catch (Exception ignored) {
+            // Fall through to title-based filename
+        }
+
+        String base = (rawTitle != null && !rawTitle.trim().isEmpty())
+            ? rawTitle.trim()
+            : "orvix_media_" + System.currentTimeMillis();
+        base = base.replaceAll("[\\\\/:*?\"<>|]+", "_").replaceAll("\\s+", " ").trim();
+        if (base.length() > 72) {
+            base = base.substring(0, 72).trim();
+        }
+        if (!base.toLowerCase(Locale.ROOT).endsWith("." + ext)) {
+            base = base + "." + ext;
+        }
+        return sanitizeFilename(base);
+    }
+
+    private void inspectAndRegisterMediaStream(
         final String tabId,
-        final String videoUrl,
+        final String rawVideoUrl,
         final String rawFormat,
         final String rawQuality,
         final String rawTitle,
-        final String rawMime
+        final String rawMime,
+        final Map<String, String> requestHeaders,
+        final boolean requiresContentTypeConfirm
     ) {
-        if (tabId == null || videoUrl == null || videoUrl.isEmpty()) return;
+        if (tabId == null || rawVideoUrl == null || rawVideoUrl.isEmpty()) return;
+
+        String lower = rawVideoUrl.toLowerCase(Locale.ROOT);
+        boolean isGoogleVideo =
+            lower.contains("googlevideo.com/videoplayback") ||
+            lower.contains("/videoplayback?");
+
+        String cleanUrl = isGoogleVideo ? stripRangeQueryParams(rawVideoUrl) : rawVideoUrl;
+        String format = rawFormat != null ? rawFormat : "";
+        String quality = rawQuality != null ? rawQuality : "";
+        String mimeType = rawMime != null ? rawMime : "";
+        long knownSizeBytes = -1L;
+        String dedupKey = cleanUrl;
+
+        if (isGoogleVideo) {
+            try {
+                Uri parsed = Uri.parse(rawVideoUrl);
+                String itag = parsed.getQueryParameter("itag");
+                String qMime = parsed.getQueryParameter("mime");
+                String clen = parsed.getQueryParameter("clen");
+                String idParam = parsed.getQueryParameter("id");
+
+                if (clen != null && !clen.isEmpty()) {
+                    try {
+                        knownSizeBytes = Long.parseLong(clen.trim());
+                    } catch (NumberFormatException ignored) {
+                        // Ignore malformed clen
+                    }
+                }
+
+                // Filter out tiny ad/tracking segments (< 100 KB) immediately when clen is present
+                if (knownSizeBytes > 0 && knownSizeBytes < MIN_SNIFFED_VIDEO_BYTES) {
+                    return;
+                }
+
+                if (qMime != null && !qMime.isEmpty()) {
+                    mimeType = qMime;
+                }
+                boolean isAudio =
+                    (mimeType != null && mimeType.toLowerCase(Locale.ROOT).startsWith("audio/")) ||
+                    isYouTubeAudioItag(itag);
+
+                if (quality.isEmpty()) {
+                    String itagQ = guessQualityFromYouTubeItag(itag);
+                    quality = !itagQ.isEmpty() ? itagQ : (isAudio ? "Audio" : "Video");
+                }
+                if (mimeType.isEmpty()) {
+                    mimeType = isAudio ? "audio/mp4" : "video/mp4";
+                }
+                format = normalizeMediaFormatBadge(cleanUrl, isAudio ? "M4A" : "MP4", mimeType);
+                if (idParam != null && !idParam.isEmpty() && itag != null && !itag.isEmpty()) {
+                    dedupKey = "yt:" + idParam + ":" + itag;
+                }
+            } catch (Exception ignored) {
+                // Keep cleanUrl fallback
+            }
+        }
+
+        if (!requiresContentTypeConfirm) {
+            format = normalizeMediaFormatBadge(cleanUrl, format, mimeType);
+            if (mimeType.isEmpty()) {
+                if ("M3U8".equals(format)) mimeType = "application/vnd.apple.mpegurl";
+                else if ("MP3".equals(format)) mimeType = "audio/mpeg";
+                else if ("M4A".equals(format)) mimeType = "audio/mp4";
+                else if ("AAC".equals(format)) mimeType = "audio/aac";
+                else if ("OGG".equals(format)) mimeType = "audio/ogg";
+                else if ("WEBM".equals(format)) mimeType = "video/webm";
+                else if ("MKV".equals(format)) mimeType = "video/x-matroska";
+                else mimeType = "video/mp4";
+            }
+        }
+
+        if (quality.isEmpty()) {
+            quality = guessQualityFromUrl(cleanUrl);
+        }
+
+        final String initialFormat = format;
+        final String finalQuality = quality;
+        final String initialMime = mimeType;
+        final String finalUrl = cleanUrl;
+        final String finalDedupKey = dedupKey;
+        final String capturedReferer = findHeaderCaseInsensitive(requestHeaders, "Referer");
+        final String capturedUa = findHeaderCaseInsensitive(requestHeaders, "User-Agent");
+        final String pageUrl = (capturedReferer != null && !capturedReferer.isEmpty())
+            ? capturedReferer
+            : tabCurrentUrls.getOrDefault(tabId, "");
+        final String effectiveUa = (capturedUa != null && !capturedUa.trim().isEmpty())
+            ? capturedUa.trim()
+            : resolveUserAgentForTab(tabId);
+        String cookies = CookieManager.getInstance().getCookie(finalUrl);
+        if ((cookies == null || cookies.isEmpty()) && pageUrl != null && !pageUrl.isEmpty()) {
+            cookies = CookieManager.getInstance().getCookie(pageUrl);
+        }
+        final String capturedCookies = cookies != null ? cookies : "";
+
         Set<String> set = tabSniffedVideos.computeIfAbsent(
             tabId,
             k -> ConcurrentHashMap.newKeySet()
         );
-        if (set.size() >= 30 || !set.add(videoUrl)) {
+        if (set.size() >= 40 || !set.add(finalDedupKey)) {
             return;
         }
 
-        final String format = (rawFormat != null && !rawFormat.isEmpty()) ? rawFormat : "MP4";
-        final String quality = (rawQuality != null && !rawQuality.isEmpty())
-            ? rawQuality
-            : guessQualityFromUrl(videoUrl);
-        final String pageUrl = tabCurrentUrls.getOrDefault(tabId, "");
-        final String mimeType = (rawMime != null && !rawMime.isEmpty())
-            ? rawMime
-            : ("HLS/M3U8".equals(format) ? "application/vnd.apple.mpegurl" : "video/mp4");
-
-        emitVideoDetected(tabId, videoUrl, pageUrl, rawTitle, format, quality, mimeType, -1L);
-        mainHandler.post(this::updateVideoFabVisibilityOnUiThread);
-
-        // Probe file size asynchronously for direct video files (skip HLS/DASH playlists)
-        if (!"HLS/M3U8".equals(format) && !"DASH".equals(format)) {
-            ioExecutor.execute(() -> {
-                long sizeBytes = probeContentLength(videoUrl, pageUrl, tabId);
-                if (sizeBytes > 0) {
-                    emitVideoDetected(
-                        tabId,
-                        videoUrl,
-                        pageUrl,
-                        rawTitle,
-                        format,
-                        quality,
-                        mimeType,
-                        sizeBytes
-                    );
-                }
-            });
+        // HLS/M3U8 manifests are small text playlists — emit immediately without 100KB rejection
+        if (!requiresContentTypeConfirm && "M3U8".equals(initialFormat)) {
+            String filename = deriveCleanMediaFilename(finalUrl, rawTitle, initialFormat, initialMime, null);
+            emitVideoDetected(
+                tabId,
+                finalUrl,
+                pageUrl,
+                rawTitle,
+                filename,
+                "video",
+                initialFormat,
+                finalQuality,
+                initialMime,
+                -1L,
+                pageUrl,
+                effectiveUa,
+                capturedCookies
+            );
+            return;
         }
+
+        // If we already know the exact size (>= 100 KB), emit immediately
+        if (!requiresContentTypeConfirm && knownSizeBytes >= MIN_SNIFFED_VIDEO_BYTES) {
+            String mediaType =
+                (initialMime.toLowerCase(Locale.ROOT).startsWith("audio/") ||
+                    "M4A".equals(initialFormat) ||
+                    "MP3".equals(initialFormat) ||
+                    "AAC".equals(initialFormat) ||
+                    "OGG".equals(initialFormat))
+                    ? "audio"
+                    : "video";
+            String filename = deriveCleanMediaFilename(finalUrl, rawTitle, initialFormat, initialMime, null);
+            emitVideoDetected(
+                tabId,
+                finalUrl,
+                pageUrl,
+                rawTitle,
+                filename,
+                mediaType,
+                initialFormat,
+                finalQuality,
+                initialMime,
+                knownSizeBytes,
+                pageUrl,
+                effectiveUa,
+                capturedCookies
+            );
+            return;
+        }
+
+        // Probe Content-Length & Content-Type asynchronously to filter < 100 KB and verify Range candidates
+        ioExecutor.execute(() -> {
+            MediaProbeResult probe = probeMediaMetadata(finalUrl, pageUrl, effectiveUa, capturedCookies);
+            String resolvedMime = (probe.contentType != null && !probe.contentType.isEmpty())
+                ? probe.contentType
+                : initialMime;
+            String lowerResolvedMime = resolvedMime != null ? resolvedMime.toLowerCase(Locale.ROOT) : "";
+
+            if (requiresContentTypeConfirm) {
+                boolean confirmedMedia =
+                    lowerResolvedMime.startsWith("audio/") ||
+                    lowerResolvedMime.startsWith("video/") ||
+                    lowerResolvedMime.contains("mpegurl");
+                if (!confirmedMedia) {
+                    set.remove(finalDedupKey);
+                    return;
+                }
+            }
+
+            String resolvedFormat = normalizeMediaFormatBadge(finalUrl, initialFormat, resolvedMime);
+            boolean isHls = "M3U8".equals(resolvedFormat);
+
+            if (!isHls && probe.sizeBytes > 0 && probe.sizeBytes < MIN_SNIFFED_VIDEO_BYTES) {
+                set.remove(finalDedupKey);
+                return;
+            }
+
+            String mediaType =
+                (lowerResolvedMime.startsWith("audio/") ||
+                    "M4A".equals(resolvedFormat) ||
+                    "MP3".equals(resolvedFormat) ||
+                    "AAC".equals(resolvedFormat) ||
+                    "OGG".equals(resolvedFormat))
+                    ? "audio"
+                    : "video";
+
+            String filename = deriveCleanMediaFilename(
+                finalUrl,
+                rawTitle,
+                resolvedFormat,
+                resolvedMime,
+                probe.contentDisposition
+            );
+
+            emitVideoDetected(
+                tabId,
+                finalUrl,
+                pageUrl,
+                rawTitle,
+                filename,
+                mediaType,
+                resolvedFormat,
+                finalQuality,
+                resolvedMime,
+                probe.sizeBytes,
+                pageUrl,
+                effectiveUa,
+                capturedCookies
+            );
+        });
     }
 
-    private long probeContentLength(String targetUrl, String refererUrl, String tabId) {
+    private MediaProbeResult probeMediaMetadata(
+        String targetUrl,
+        String refererUrl,
+        String userAgent,
+        String cookies
+    ) {
         HttpURLConnection conn = null;
         try {
             conn = (HttpURLConnection) new URL(targetUrl).openConnection();
             conn.setRequestMethod("HEAD");
-            conn.setConnectTimeout(4500);
-            conn.setReadTimeout(4500);
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(5000);
             conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", resolveUserAgentForTab(tabId));
-            String cookies = CookieManager.getInstance().getCookie(targetUrl);
+            if (userAgent != null && !userAgent.isEmpty()) {
+                conn.setRequestProperty("User-Agent", userAgent);
+            }
             if (cookies != null && !cookies.isEmpty()) {
                 conn.setRequestProperty("Cookie", cookies);
             }
@@ -1419,7 +1919,14 @@ public class OrvixWebViewPlugin extends Plugin {
                 long len = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
                     ? conn.getContentLengthLong()
                     : conn.getContentLength();
-                return len > 0 ? len : -1L;
+                String ct = conn.getContentType();
+                if (ct != null) {
+                    int semi = ct.indexOf(';');
+                    if (semi > 0) ct = ct.substring(0, semi);
+                    ct = ct.trim();
+                }
+                String disp = conn.getHeaderField("Content-Disposition");
+                return new MediaProbeResult(len > 0 ? len : -1L, ct != null ? ct : "", disp);
             }
         } catch (Exception ignored) {
             // Optional metadata probe
@@ -1428,7 +1935,7 @@ public class OrvixWebViewPlugin extends Plugin {
                 conn.disconnect();
             }
         }
-        return -1L;
+        return new MediaProbeResult(-1L, "", null);
     }
 
     private void emitVideoDetected(
@@ -1436,20 +1943,30 @@ public class OrvixWebViewPlugin extends Plugin {
         String url,
         String pageUrl,
         String title,
+        String filename,
+        String mediaType,
         String format,
         String quality,
         String mimeType,
-        long sizeBytes
+        long sizeBytes,
+        String referer,
+        String userAgent,
+        String cookies
     ) {
         JSObject payload = new JSObject();
         payload.put("tabId", tabId != null ? tabId : "");
         payload.put("url", url != null ? url : "");
         payload.put("pageUrl", pageUrl != null ? pageUrl : "");
         payload.put("title", title != null ? title : "");
+        payload.put("filename", filename != null ? filename : "");
+        payload.put("mediaType", mediaType != null ? mediaType : "video");
         payload.put("format", format != null ? format : "MP4");
         payload.put("quality", quality != null ? quality : "");
         payload.put("mimeType", mimeType != null ? mimeType : "video/mp4");
         payload.put("sizeBytes", sizeBytes);
+        payload.put("referer", referer != null ? referer : "");
+        payload.put("userAgent", userAgent != null ? userAgent : "");
+        payload.put("cookies", cookies != null ? cookies : "");
         notifyListeners("videoDetected", payload);
     }
 
@@ -1498,6 +2015,30 @@ public class OrvixWebViewPlugin extends Plugin {
         final String mimetype,
         final String refererUrl,
         final long contentLength
+    ) {
+        enqueueNativeDownload(
+            tabId,
+            providedDownloadId,
+            url,
+            userAgent,
+            contentDisposition,
+            mimetype,
+            refererUrl,
+            contentLength,
+            null
+        );
+    }
+
+    private void enqueueNativeDownload(
+        final String tabId,
+        final String providedDownloadId,
+        final String url,
+        final String userAgent,
+        final String contentDisposition,
+        final String mimetype,
+        final String refererUrl,
+        final long contentLength,
+        final String explicitCookies
     ) {
         if (url == null || url.trim().isEmpty()) return;
         final String trimmedUrl = url.trim();
@@ -1565,11 +2106,16 @@ public class OrvixWebViewPlugin extends Plugin {
             ? userAgent.trim()
             : activeUserAgent;
 
-        // Collect session cookies for both the download host and the referring page host
-        CookieManager cookieManager = CookieManager.getInstance();
-        String cookies = cookieManager.getCookie(trimmedUrl);
-        if ((cookies == null || cookies.isEmpty()) && refererUrl != null && !refererUrl.isEmpty()) {
-            cookies = cookieManager.getCookie(refererUrl);
+        // Collect session cookies (captured stream cookies > CookieManager for download host > referring page host)
+        String cookies = (explicitCookies != null && !explicitCookies.trim().isEmpty())
+            ? explicitCookies.trim()
+            : null;
+        if (cookies == null || cookies.isEmpty()) {
+            CookieManager cookieManager = CookieManager.getInstance();
+            cookies = cookieManager.getCookie(trimmedUrl);
+            if ((cookies == null || cookies.isEmpty()) && refererUrl != null && !refererUrl.isEmpty()) {
+                cookies = cookieManager.getCookie(refererUrl);
+            }
         }
 
         // Attach Referer header (custom referer override > current page URL > target origin)
@@ -2285,74 +2831,25 @@ public class OrvixWebViewPlugin extends Plugin {
     }
 
     @PluginMethod
-    public void resolveVideoApi(PluginCall call) {
-        final String endpoint = call.getString("endpoint", "");
-        final String body = call.getString("body", "{}");
-        final String apiKey = call.getString("apiKey", "");
-        if (endpoint == null || endpoint.trim().isEmpty()) {
-            call.reject("Missing resolver endpoint URL");
-            return;
+    public void clearDetectedMedia(PluginCall call) {
+        final String tabId = call.getString("tabId", activeTabId);
+        if (tabId != null && !tabId.isEmpty()) {
+            tabSniffedVideos.remove(tabId);
         }
+        call.resolve();
+    }
 
-        ioExecutor.execute(() -> {
-            HttpURLConnection conn = null;
-            try {
-                conn = (HttpURLConnection) new URL(endpoint.trim()).openConnection();
-                conn.setRequestMethod("POST");
-                conn.setConnectTimeout(15000);
-                conn.setReadTimeout(20000);
-                conn.setDoOutput(true);
-                conn.setInstanceFollowRedirects(true);
-                conn.setRequestProperty("Accept", "application/json");
-                conn.setRequestProperty("Content-Type", "application/json");
-                conn.setRequestProperty("User-Agent", DESKTOP_CHROME_UA);
-                if (apiKey != null && !apiKey.trim().isEmpty()) {
-                    String trimmedKey = apiKey.trim();
-                    if (trimmedKey.contains(" ")) {
-                        conn.setRequestProperty("Authorization", trimmedKey);
-                    } else {
-                        conn.setRequestProperty("Authorization", "Api-Key " + trimmedKey);
-                    }
-                }
-
-                byte[] payloadBytes = (body != null ? body : "{}").getBytes(StandardCharsets.UTF_8);
-                try (OutputStream os = conn.getOutputStream()) {
-                    os.write(payloadBytes);
-                    os.flush();
-                }
-
-                int status = conn.getResponseCode();
-                InputStream stream = (status >= 200 && status < 400)
-                    ? conn.getInputStream()
-                    : conn.getErrorStream();
-                String responseBody = "";
-                if (stream != null) {
-                    try (
-                        InputStream in = stream;
-                        ByteArrayOutputStream baos = new ByteArrayOutputStream()
-                    ) {
-                        byte[] buf = new byte[8192];
-                        int n;
-                        while ((n = in.read(buf)) != -1) {
-                            baos.write(buf, 0, n);
-                        }
-                        responseBody = new String(baos.toByteArray(), StandardCharsets.UTF_8);
-                    }
-                }
-
-                JSObject res = new JSObject();
-                res.put("status", status);
-                res.put("ok", status >= 200 && status < 300);
-                res.put("body", responseBody);
-                call.resolve(res);
-            } catch (Exception e) {
-                call.reject(e.getMessage() != null ? e.getMessage() : "Resolver request failed");
-            } finally {
-                if (conn != null) {
-                    conn.disconnect();
-                }
+    @PluginMethod
+    public void removeDetectedMedia(PluginCall call) {
+        final String tabId = call.getString("tabId", activeTabId);
+        final String url = call.getString("url", "");
+        if (tabId != null && !tabId.isEmpty() && url != null && !url.isEmpty()) {
+            Set<String> set = tabSniffedVideos.get(tabId);
+            if (set != null) {
+                set.remove(url);
             }
-        });
+        }
+        call.resolve();
     }
 
     @PluginMethod
@@ -2524,6 +3021,8 @@ public class OrvixWebViewPlugin extends Plugin {
             activeTabId != null ? tabCurrentUrls.get(activeTabId) : ""
         );
         final String mimeType = call.getString("mimeType", "");
+        final String userAgent = call.getString("userAgent", "");
+        final String cookies = call.getString("cookies", "");
         if (url == null || url.trim().isEmpty()) {
             call.resolve();
             return;
@@ -2531,15 +3030,19 @@ public class OrvixWebViewPlugin extends Plugin {
         final String disposition = (filename != null && !filename.trim().isEmpty())
             ? "attachment; filename=\"" + filename.trim() + "\""
             : null;
+        final String effectiveUa = (userAgent != null && !userAgent.trim().isEmpty())
+            ? userAgent.trim()
+            : resolveUserAgentForTab(activeTabId);
         enqueueNativeDownload(
             activeTabId,
             id,
             url,
-            activeUserAgent,
+            effectiveUa,
             disposition,
             mimeType,
             referer,
-            -1
+            -1,
+            cookies
         );
         call.resolve();
     }

@@ -20,13 +20,19 @@ import android.provider.MediaStore;
 import android.webkit.MimeTypeMap;
 import android.widget.Toast;
 import androidx.core.app.NotificationCompat;
+import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -34,6 +40,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import javax.crypto.Cipher;
+import javax.crypto.spec.IvParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
 
 /**
  * OrvixDownloadService
@@ -307,6 +316,10 @@ public class OrvixDownloadService extends Service {
     }
 
     private void runDownloadLoop(DownloadTask task) {
+        if (isHlsPlaylistDownload(task.url, task.mimeType, task.filename)) {
+            runHlsDownloadLoop(task);
+            return;
+        }
         HttpURLConnection conn = null;
         InputStream in = null;
         FileOutputStream fos = null;
@@ -478,6 +491,390 @@ public class OrvixDownloadService extends Service {
                 cleanupTempFile(task);
             }
             promoteAnotherActiveOrStopForeground();
+        }
+    }
+
+    private static boolean isHlsPlaylistDownload(String url, String mimeType, String filename) {
+        String lowerUrl = url != null ? url.toLowerCase(Locale.ROOT) : "";
+        String lowerMime = mimeType != null ? mimeType.toLowerCase(Locale.ROOT) : "";
+        String lowerName = filename != null ? filename.toLowerCase(Locale.ROOT) : "";
+        String pathOnly = lowerUrl;
+        int q = pathOnly.indexOf('?');
+        if (q >= 0) pathOnly = pathOnly.substring(0, q);
+        return (
+            pathOnly.endsWith(".m3u8") ||
+            lowerUrl.contains("format=m3u8") ||
+            lowerMime.contains("mpegurl") ||
+            lowerName.endsWith(".m3u8")
+        );
+    }
+
+    private void runHlsDownloadLoop(DownloadTask task) {
+        FileOutputStream fos = null;
+        try {
+            if (task.tempFile == null) {
+                task.tempFile = new File(
+                    getCacheDir(),
+                    "orvix_hls_" + task.id.replaceAll("[^a-zA-Z0-9_-]", "_") + ".tmp"
+                );
+            }
+            if (task.tempFile.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                task.tempFile.delete();
+            }
+
+            task.downloadedBytes = 0L;
+            task.totalBytes = -1L;
+            notifySafely(task.notificationId, buildOngoingNotification(task));
+            emitTaskState(task);
+
+            String playlistUrl = task.url;
+            String playlistBody = fetchTextWithHeaders(task, playlistUrl);
+            if (playlistBody == null || playlistBody.trim().isEmpty()) {
+                throw new IllegalStateException("Empty HLS playlist");
+            }
+
+            // If Master Playlist, select the highest-bandwidth playable variant stream
+            if (playlistBody.contains("#EXT-X-STREAM-INF")) {
+                String bestVariant = pickBestHlsVariant(playlistUrl, playlistBody);
+                if (bestVariant != null && !bestVariant.isEmpty()) {
+                    playlistUrl = bestVariant;
+                    playlistBody = fetchTextWithHeaders(task, playlistUrl);
+                }
+            }
+
+            List<String> segmentUrls = new ArrayList<>();
+            String initMapUrl = null;
+            String keyMethod = null;
+            String keyUri = null;
+            String keyIvHex = null;
+            long mediaSequence = 0L;
+
+            String[] lines = playlistBody.split("\\r?\\n");
+            for (String rawLine : lines) {
+                String line = rawLine.trim();
+                if (line.isEmpty()) continue;
+                if (line.startsWith("#EXT-X-MEDIA-SEQUENCE:")) {
+                    try {
+                        mediaSequence = Long.parseLong(
+                            line.substring("#EXT-X-MEDIA-SEQUENCE:".length()).trim()
+                        );
+                    } catch (NumberFormatException ignored) {
+                        mediaSequence = 0L;
+                    }
+                } else if (line.startsWith("#EXT-X-MAP:")) {
+                    String uriVal = extractQuotedAttr(line, "URI");
+                    if (uriVal != null && !uriVal.isEmpty()) {
+                        initMapUrl = resolveRelativeUrl(playlistUrl, uriVal);
+                    }
+                } else if (line.startsWith("#EXT-X-KEY:")) {
+                    String methodVal = extractAttr(line, "METHOD");
+                    String uriVal = extractQuotedAttr(line, "URI");
+                    String ivVal = extractAttr(line, "IV");
+                    if (methodVal != null) keyMethod = methodVal.trim().toUpperCase(Locale.ROOT);
+                    if (uriVal != null && !uriVal.isEmpty()) {
+                        keyUri = resolveRelativeUrl(playlistUrl, uriVal);
+                    }
+                    if (ivVal != null && !ivVal.isEmpty()) {
+                        keyIvHex = ivVal.trim();
+                    }
+                } else if (!line.startsWith("#")) {
+                    segmentUrls.add(resolveRelativeUrl(playlistUrl, line));
+                }
+            }
+
+            if (segmentUrls.isEmpty()) {
+                throw new IllegalStateException("No playable segments in HLS playlist");
+            }
+
+            boolean isFmp4 = initMapUrl != null && !initMapUrl.isEmpty();
+            if (!isFmp4 && !segmentUrls.isEmpty()) {
+                String firstSeg = segmentUrls.get(0).toLowerCase(Locale.ROOT);
+                if (firstSeg.contains(".m4s") || firstSeg.contains(".mp4")) {
+                    isFmp4 = true;
+                }
+            }
+
+            // Rename output filename from .m3u8 -> playable .mp4 or .ts
+            String targetExt = isFmp4 ? ".mp4" : ".ts";
+            if (task.filename.toLowerCase(Locale.ROOT).endsWith(".m3u8")) {
+                task.filename =
+                    task.filename.substring(0, task.filename.length() - 5) + targetExt;
+            } else if (
+                !task.filename.toLowerCase(Locale.ROOT).endsWith(".mp4") &&
+                !task.filename.toLowerCase(Locale.ROOT).endsWith(".ts")
+            ) {
+                task.filename = task.filename + targetExt;
+            }
+            task.mimeType = isFmp4 ? "video/mp4" : "video/mp2t";
+
+            byte[] aesKeyBytes = null;
+            if ("AES-128".equals(keyMethod) && keyUri != null && !keyUri.isEmpty()) {
+                aesKeyBytes = fetchBytesWithHeaders(task, keyUri);
+            }
+
+            fos = new FileOutputStream(task.tempFile, false);
+            long lastReportTime = System.currentTimeMillis();
+            long bytesSinceLastReport = 0L;
+
+            if (initMapUrl != null && !initMapUrl.isEmpty()) {
+                byte[] initBytes = fetchBytesWithHeaders(task, initMapUrl);
+                if (initBytes != null && initBytes.length > 0) {
+                    fos.write(initBytes);
+                    task.downloadedBytes += initBytes.length;
+                    bytesSinceLastReport += initBytes.length;
+                }
+            }
+
+            int totalSegments = segmentUrls.size();
+            for (int i = 0; i < totalSegments; i++) {
+                if (task.cancelRequested.get()) {
+                    return;
+                }
+                if (task.pauseRequested.get()) {
+                    task.speedBps = 0L;
+                    task.status = "paused";
+                    fos.flush();
+                    demoteForegroundIfMatches(task.notificationId);
+                    notifySafely(task.notificationId, buildOngoingNotification(task));
+                    emitTaskState(task);
+                    return;
+                }
+
+                byte[] segBytes = fetchBytesWithHeaders(task, segmentUrls.get(i));
+                if (segBytes != null && segBytes.length > 0) {
+                    if (aesKeyBytes != null && aesKeyBytes.length == 16) {
+                        segBytes = decryptAes128Segment(segBytes, aesKeyBytes, keyIvHex, mediaSequence + i);
+                    }
+                    fos.write(segBytes);
+                    task.downloadedBytes += segBytes.length;
+                    bytesSinceLastReport += segBytes.length;
+                }
+
+                // Estimate total merged size dynamically for smooth progress bar
+                long avgPerSeg = task.downloadedBytes / Math.max(1L, (long) (i + 1));
+                task.totalBytes = Math.max(task.downloadedBytes, avgPerSeg * totalSegments);
+
+                long now = System.currentTimeMillis();
+                long elapsed = now - lastReportTime;
+                if (elapsed >= PROGRESS_INTERVAL_MS || i == totalSegments - 1) {
+                    task.speedBps = (bytesSinceLastReport * 1000L) / Math.max(1L, elapsed);
+                    bytesSinceLastReport = 0L;
+                    lastReportTime = now;
+                    notifySafely(task.notificationId, buildOngoingNotification(task));
+                    emitTaskState(task);
+                }
+            }
+
+            fos.flush();
+            fos.close();
+            fos = null;
+
+            if (task.cancelRequested.get()) {
+                return;
+            }
+
+            Uri savedUri = publishTempFileToDownloads(task);
+            task.savedUri = savedUri;
+            task.totalBytes = task.downloadedBytes;
+            task.speedBps = 0L;
+            task.status = "completed";
+            cleanupTempFile(task);
+            tasks.remove(task.id);
+
+            demoteForegroundIfMatches(task.notificationId);
+            Notification completedNotif = buildCompletedNotification(
+                task.filename,
+                task.mimeType,
+                savedUri
+            );
+            notifySafely(task.notificationId, completedNotif);
+            showToast("Downloaded " + task.filename);
+            emitTaskState(task);
+        } catch (Exception e) {
+            if (!task.cancelRequested.get() && !task.pauseRequested.get()) {
+                task.speedBps = 0L;
+                task.status = "failed";
+                demoteForegroundIfMatches(task.notificationId);
+                notifySafely(task.notificationId, buildFailedNotification(task));
+                emitTaskState(task);
+            }
+        } finally {
+            try {
+                if (fos != null) fos.close();
+            } catch (Exception ignored) {
+                // Ignore
+            }
+            task.running.set(false);
+            if (task.cancelRequested.get()) {
+                cleanupTempFile(task);
+            }
+            promoteAnotherActiveOrStopForeground();
+        }
+    }
+
+    private String fetchTextWithHeaders(DownloadTask task, String targetUrl) throws Exception {
+        byte[] data = fetchBytesWithHeaders(task, targetUrl);
+        return data != null ? new String(data, StandardCharsets.UTF_8) : "";
+    }
+
+    private byte[] fetchBytesWithHeaders(DownloadTask task, String targetUrl) throws Exception {
+        String currentUrl = targetUrl;
+        HttpURLConnection conn = null;
+        try {
+            for (int hops = 0; hops < MAX_REDIRECTS; hops++) {
+                conn = (HttpURLConnection) new URL(currentUrl).openConnection();
+                conn.setInstanceFollowRedirects(false);
+                conn.setConnectTimeout(18000);
+                conn.setReadTimeout(25000);
+                conn.setRequestMethod("GET");
+                if (task.userAgent != null && !task.userAgent.isEmpty()) {
+                    conn.setRequestProperty("User-Agent", task.userAgent);
+                }
+                if (task.cookies != null && !task.cookies.isEmpty()) {
+                    conn.setRequestProperty("Cookie", task.cookies);
+                }
+                if (task.referer != null && !task.referer.isEmpty()) {
+                    conn.setRequestProperty("Referer", task.referer);
+                }
+                conn.setRequestProperty("Accept", "*/*");
+
+                int status = conn.getResponseCode();
+                if (
+                    status == HttpURLConnection.HTTP_MOVED_PERM ||
+                    status == HttpURLConnection.HTTP_MOVED_TEMP ||
+                    status == HttpURLConnection.HTTP_SEE_OTHER ||
+                    status == 307 ||
+                    status == 308
+                ) {
+                    String location = conn.getHeaderField("Location");
+                    conn.disconnect();
+                    conn = null;
+                    if (location == null || location.trim().isEmpty()) {
+                        throw new IllegalStateException("Redirect missing Location");
+                    }
+                    currentUrl = new URL(new URL(currentUrl), location.trim()).toString();
+                    continue;
+                }
+                if (status < 200 || status >= 300) {
+                    throw new IllegalStateException("HTTP " + status);
+                }
+                try (
+                    InputStream in = conn.getInputStream();
+                    ByteArrayOutputStream baos = new ByteArrayOutputStream()
+                ) {
+                    byte[] buf = new byte[BUFFER_SIZE];
+                    int n;
+                    while ((n = in.read(buf)) != -1) {
+                        if (task.cancelRequested.get()) {
+                            return null;
+                        }
+                        baos.write(buf, 0, n);
+                    }
+                    return baos.toByteArray();
+                }
+            }
+            throw new IllegalStateException("Too many redirects");
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
+        }
+    }
+
+    private static String pickBestHlsVariant(String baseUrl, String masterBody) {
+        String[] lines = masterBody.split("\\r?\\n");
+        long bestBandwidth = -1L;
+        String bestUrl = null;
+        long pendingBandwidth = 0L;
+        boolean expectUrl = false;
+
+        for (String rawLine : lines) {
+            String line = rawLine.trim();
+            if (line.isEmpty()) continue;
+            if (line.startsWith("#EXT-X-STREAM-INF:")) {
+                expectUrl = true;
+                pendingBandwidth = 0L;
+                String bw = extractAttr(line, "BANDWIDTH");
+                if (bw != null) {
+                    try {
+                        pendingBandwidth = Long.parseLong(bw.replaceAll("[^0-9]", ""));
+                    } catch (NumberFormatException ignored) {
+                        pendingBandwidth = 0L;
+                    }
+                }
+            } else if (expectUrl && !line.startsWith("#")) {
+                expectUrl = false;
+                String resolved = resolveRelativeUrl(baseUrl, line);
+                if (bestUrl == null || pendingBandwidth > bestBandwidth) {
+                    bestBandwidth = pendingBandwidth;
+                    bestUrl = resolved;
+                }
+            }
+        }
+        return bestUrl;
+    }
+
+    private static String resolveRelativeUrl(String baseUrl, String relative) {
+        try {
+            return new URL(new URL(baseUrl), relative.trim()).toString();
+        } catch (Exception e) {
+            return relative.trim();
+        }
+    }
+
+    private static String extractQuotedAttr(String line, String attr) {
+        String token = attr + "=\"";
+        int idx = line.indexOf(token);
+        if (idx < 0) return extractAttr(line, attr);
+        int start = idx + token.length();
+        int end = line.indexOf('"', start);
+        return end > start ? line.substring(start, end) : null;
+    }
+
+    private static String extractAttr(String line, String attr) {
+        String token = attr + "=";
+        int idx = line.indexOf(token);
+        if (idx < 0) return null;
+        int start = idx + token.length();
+        if (start < line.length() && line.charAt(start) == '"') {
+            int end = line.indexOf('"', start + 1);
+            return end > start ? line.substring(start + 1, end) : null;
+        }
+        int end = line.indexOf(',', start);
+        return end > start ? line.substring(start, end).trim() : line.substring(start).trim();
+    }
+
+    private static byte[] decryptAes128Segment(
+        byte[] encrypted,
+        byte[] key,
+        String ivHex,
+        long sequenceNumber
+    ) {
+        try {
+            byte[] iv = new byte[16];
+            if (ivHex != null && !ivHex.isEmpty()) {
+                String clean = ivHex.startsWith("0x") || ivHex.startsWith("0X")
+                    ? ivHex.substring(2)
+                    : ivHex;
+                while (clean.length() < 32) clean = "0" + clean;
+                for (int i = 0; i < 16; i++) {
+                    iv[i] = (byte) Integer.parseInt(clean.substring(i * 2, i * 2 + 2), 16);
+                }
+            } else {
+                for (int i = 0; i < 8; i++) {
+                    iv[15 - i] = (byte) ((sequenceNumber >>> (i * 8)) & 0xFF);
+                }
+            }
+            Cipher cipher = Cipher.getInstance("AES/CBC/PKCS5Padding");
+            cipher.init(
+                Cipher.DECRYPT_MODE,
+                new SecretKeySpec(key, "AES"),
+                new IvParameterSpec(iv)
+            );
+            return cipher.doFinal(encrypted);
+        } catch (Exception e) {
+            return encrypted;
         }
     }
 

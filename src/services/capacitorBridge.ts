@@ -114,15 +114,11 @@ interface CapacitorWindow extends Window {
         setStreamSnifferEnabled?: (options: {
           enabled: boolean;
         }) => Promise<void>;
-        resolveVideoApi?: (options: {
-          endpoint: string;
-          body: string;
-          apiKey?: string;
-        }) => Promise<{
-          status: number;
-          ok: boolean;
-          body: string;
-        }>;
+        clearDetectedMedia?: (options: { tabId: string }) => Promise<void>;
+        removeDetectedMedia?: (options: {
+          tabId: string;
+          url: string;
+        }) => Promise<void>;
         setAdBlockEnabled: (options: {
           enabled: boolean;
           blockPopups?: boolean;
@@ -162,10 +158,14 @@ interface CapacitorWindow extends Window {
             pageUrl?: string;
             title?: string;
             filename?: string;
+            mediaType?: 'audio' | 'video';
             format?: string;
             quality?: string;
             mimeType?: string;
             sizeBytes?: number;
+            referer?: string;
+            userAgent?: string;
+            cookies?: string;
             contentLength?: number;
             downloadedBytes?: number;
             totalBytes?: number;
@@ -194,6 +194,8 @@ interface CapacitorWindow extends Window {
           filename: string;
           referer?: string;
           mimeType?: string;
+          userAgent?: string;
+          cookies?: string;
         }) => Promise<void>;
         pauseDownload?: (options: { id: string }) => Promise<void>;
         resumeDownload?: (options: { id: string }) => Promise<void>;
@@ -473,10 +475,15 @@ export interface NativeWebViewEventHandlers {
     url: string;
     pageUrl: string;
     title?: string;
+    filename?: string;
+    mediaType?: 'audio' | 'video';
     format: string;
     quality?: string;
     mimeType?: string;
     sizeBytes?: number;
+    referer?: string;
+    userAgent?: string;
+    cookies?: string;
   }) => void;
   onVideoFabClicked?: (evt: {
     tabId: string;
@@ -633,6 +640,8 @@ export function registerNativeWebViewEvents(
             url: evt.url,
             pageUrl: evt.pageUrl || '',
             title: evt.title || undefined,
+            filename: evt.filename || undefined,
+            mediaType: evt.mediaType === 'audio' ? 'audio' : 'video',
             format: evt.format || 'MP4',
             quality: evt.quality || undefined,
             mimeType: evt.mimeType || undefined,
@@ -640,6 +649,9 @@ export function registerNativeWebViewEvents(
               typeof evt.sizeBytes === 'number' && evt.sizeBytes > 0
                 ? evt.sizeBytes
                 : undefined,
+            referer: evt.referer || undefined,
+            userAgent: evt.userAgent || undefined,
+            cookies: evt.cookies || undefined,
           });
         })
       );
@@ -967,12 +979,25 @@ export async function triggerFileDownload(
   url: string,
   filename: string,
   referer?: string,
-  id?: string
+  id?: string,
+  extraHeaders?: {
+    mimeType?: string;
+    userAgent?: string;
+    cookies?: string;
+  }
 ): Promise<void> {
   const win = window as CapacitorWindow;
   const webViewPlugin = win.Capacitor?.Plugins?.OrvixWebView;
   if (webViewPlugin?.downloadFile) {
-    await webViewPlugin.downloadFile({ id, url, filename, referer });
+    await webViewPlugin.downloadFile({
+      id,
+      url,
+      filename,
+      referer,
+      mimeType: extraHeaders?.mimeType,
+      userAgent: extraHeaders?.userAgent,
+      cookies: extraHeaders?.cookies,
+    });
     return;
   }
 
@@ -1225,49 +1250,31 @@ export async function syncNativeStreamSniffer(enabled: boolean): Promise<void> {
   }
 }
 
-export async function resolveVideoApiNative(
-  endpoint: string,
-  payload: Record<string, unknown>,
-  apiKey?: string
-): Promise<{ ok: boolean; status: number; body: string }> {
-  const serialized = JSON.stringify(payload);
+export async function clearNativeDetectedMedia(tabId: string): Promise<void> {
   const win = window as CapacitorWindow;
   const webViewPlugin = win.Capacitor?.Plugins?.OrvixWebView;
-  if (webViewPlugin?.resolveVideoApi) {
-    const res = await webViewPlugin.resolveVideoApi({
-      endpoint,
-      body: serialized,
-      apiKey: apiKey || '',
-    });
-    return {
-      ok: Boolean(res?.ok),
-      status: typeof res?.status === 'number' ? res.status : 0,
-      body: typeof res?.body === 'string' ? res.body : '',
-    };
+  if (webViewPlugin?.clearDetectedMedia) {
+    try {
+      await webViewPlugin.clearDetectedMedia({ tabId });
+    } catch {
+      // Safe fallback in web preview
+    }
   }
+}
 
-  const headers: Record<string, string> = {
-    Accept: 'application/json',
-    'Content-Type': 'application/json',
-  };
-  const trimmedKey = (apiKey || '').trim();
-  if (trimmedKey) {
-    headers.Authorization = trimmedKey.includes(' ')
-      ? trimmedKey
-      : `Api-Key ${trimmedKey}`;
+export async function removeNativeDetectedMedia(
+  tabId: string,
+  url: string
+): Promise<void> {
+  const win = window as CapacitorWindow;
+  const webViewPlugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (webViewPlugin?.removeDetectedMedia) {
+    try {
+      await webViewPlugin.removeDetectedMedia({ tabId, url });
+    } catch {
+      // Safe fallback in web preview
+    }
   }
-
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers,
-    body: serialized,
-  });
-  const bodyText = await response.text();
-  return {
-    ok: response.ok,
-    status: response.status,
-    body: bodyText,
-  };
 }
 
 export async function syncNativeCustomHeaders(refererInput: string): Promise<void> {

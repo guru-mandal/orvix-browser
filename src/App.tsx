@@ -6,7 +6,8 @@ import {
   BrowserSettings,
   BrowserTab,
   ClosedTabEntry,
-  DetectedVideoStream,
+  DetectedMediaFormat,
+  DetectedMediaItem,
   DownloadItem,
   HistoryItem,
   SearchEngineId,
@@ -17,7 +18,6 @@ import {
 } from './types/browser';
 import {
   DEFAULT_SHORTCUTS,
-  DEFAULT_VIDEO_RESOLVER_ENDPOINT,
   TRANSLATE_LANGUAGES,
   USER_AGENT_PROFILES,
   categorizeExtension,
@@ -32,9 +32,6 @@ import {
   isDownloadsInternalUrl,
   isExternalAppScheme,
   isInternalBrowserUrl,
-  isLegacyCobaltDefault,
-  isSupportedVideoPlatformUrl,
-  isVideoDownloaderInternalUrl,
   resolveInputToUrl,
   upgradeToHttpsIfNeeded,
 } from './constants/browser';
@@ -48,6 +45,7 @@ import {
 import {
   cancelNativeDownload,
   clearBrowserCookiesAndCache,
+  clearNativeDetectedMedia,
   closeAllNativeIncognitoTabs,
   closeNativeWebViewTab,
   copyImageNative,
@@ -66,6 +64,7 @@ import {
   registerHardwareBackButton,
   registerNativeWebViewEvents,
   registerShieldEventListener,
+  removeNativeDetectedMedia,
   resumeNativeDownload,
   savePageOfflineSnapshot,
   setNativeTabDesktopMode,
@@ -97,8 +96,7 @@ import { PinLockModal } from './components/PinLockModal';
 import { SettingsAndShieldSheet } from './components/SettingsAndShieldSheet';
 import { AddShortcutModal } from './components/AddShortcutModal';
 import { AddToHomeScreenModal } from './components/AddToHomeScreenModal';
-import { VideoSnifferSheet } from './components/VideoSnifferSheet';
-import { VideoDownloaderPage } from './components/VideoDownloaderPage';
+import { DetectedMediaDialog } from './components/DetectedMediaDialog';
 import {
   ContextMenuModal,
   ContextMenuPayload,
@@ -164,12 +162,10 @@ export default function App() {
   const [pinModal, setPinModal] = useState<PinModalState | null>(null);
   const [addToHomeOpen, setAddToHomeOpen] = useState(false);
   const [downloadsOverlayOpen, setDownloadsOverlayOpen] = useState(false);
-  const [detectedVideosByTab, setDetectedVideosByTab] = useState<
-    Record<string, DetectedVideoStream[]>
+  const [detectedMediaByTab, setDetectedMediaByTab] = useState<
+    Record<string, DetectedMediaItem[]>
   >({});
-  const [videoSnifferOpen, setVideoSnifferOpen] = useState(false);
-  const [videoDownloaderOpen, setVideoDownloaderOpen] = useState(false);
-  const [videoDownloaderPrefillUrl, setVideoDownloaderPrefillUrl] = useState('');
+  const [detectedMediaOpen, setDetectedMediaOpen] = useState(false);
   const [contextMenu, setContextMenu] = useState<ContextMenuPayload | null>(null);
   const [previewImage, setPreviewImage] = useState<{
     url: string;
@@ -183,7 +179,7 @@ export default function App() {
     useState<BeforeInstallPromptEvent | null>(null);
 
   const downloadsBackRef = useRef<(() => boolean) | null>(null);
-  const videoDownloaderBackRef = useRef<(() => boolean) | null>(null);
+  const detectedMediaBackRef = useRef<(() => boolean) | null>(null);
   const tabsRef = useRef<BrowserTab[]>(tabs);
   tabsRef.current = tabs;
 
@@ -219,25 +215,16 @@ export default function App() {
     let mounted = true;
     void loadInitialBrowserState().then((data) => {
       if (!mounted) return;
-      const videoDownloaderShortcut = DEFAULT_SHORTCUTS.find(
-        (s) => s.id === 'shortcut-video-downloader'
+      const cleanedShortcuts = data.shortcuts.filter(
+        (s) =>
+          s.id !== 'shortcut-video-downloader' &&
+          !/^orvix:\/\/video-downloader/i.test(s.url)
       );
-      const mergedShortcuts =
-        videoDownloaderShortcut &&
-        !data.shortcuts.some((s) => isVideoDownloaderInternalUrl(s.url))
-          ? [videoDownloaderShortcut, ...data.shortcuts]
-          : data.shortcuts;
-      setShortcuts(mergedShortcuts);
+      setShortcuts(cleanedShortcuts);
       setBookmarks(data.bookmarks);
       setHistory(data.history);
       setDownloads(data.downloads);
-      const storedEndpoint = data.settings.videoResolverEndpoint || '';
-      setSettings({
-        ...data.settings,
-        videoResolverEndpoint: isLegacyCobaltDefault(storedEndpoint)
-          ? DEFAULT_VIDEO_RESOLVER_ENDPOINT
-          : storedEndpoint,
-      });
+      setSettings(data.settings);
       setShieldStats(data.shieldStats);
 
       if (data.tabs && data.tabs.length > 0) {
@@ -406,14 +393,13 @@ export default function App() {
       if (e.key === 'Escape') {
         if (previewImage) setPreviewImage(null);
         else if (contextMenu) setContextMenu(null);
-        else if (videoSnifferOpen) setVideoSnifferOpen(false);
-        else if (pinModal) setPinModal(null);
-        else if (addToHomeOpen) setAddToHomeOpen(false);
-        else if (videoDownloaderOpen) {
-          if (!videoDownloaderBackRef.current?.()) {
-            setVideoDownloaderOpen(false);
+        else if (detectedMediaOpen) {
+          if (!detectedMediaBackRef.current?.()) {
+            setDetectedMediaOpen(false);
           }
-        } else if (downloadsOverlayOpen) {
+        } else if (pinModal) setPinModal(null);
+        else if (addToHomeOpen) setAddToHomeOpen(false);
+        else if (downloadsOverlayOpen) {
           if (!downloadsBackRef.current?.()) {
             setDownloadsOverlayOpen(false);
           }
@@ -425,10 +411,9 @@ export default function App() {
   }, [
     previewImage,
     contextMenu,
-    videoSnifferOpen,
+    detectedMediaOpen,
     pinModal,
     addToHomeOpen,
-    videoDownloaderOpen,
     downloadsOverlayOpen,
     activeSheet,
   ]);
@@ -713,6 +698,9 @@ export default function App() {
         totalBytes?: number;
         skipNativeTrigger?: boolean;
         referer?: string;
+        mimeType?: string;
+        userAgent?: string;
+        cookies?: string;
       }
     ) => {
       const meta = extractDownloadMetadata(fileUrl);
@@ -744,6 +732,7 @@ export default function App() {
         speedBps: schedule || hasNativeOrvixWebView() ? 0 : 2.1 * 1024 * 1024,
         threads,
         scheduledFor: schedule ? Date.now() + 3600 * 1000 : undefined,
+        mimeType: options?.mimeType,
       };
 
       setDownloads((prev) => {
@@ -766,7 +755,11 @@ export default function App() {
             (currentTab?.url && /^https?:\/\//i.test(currentTab.url)
               ? currentTab.url
               : undefined);
-          void triggerFileDownload(fileUrl, filename, referer, id);
+          void triggerFileDownload(fileUrl, filename, referer, id, {
+            mimeType: options?.mimeType,
+            userAgent: options?.userAgent,
+            cookies: options?.cookies,
+          });
         }
       }
     },
@@ -782,10 +775,16 @@ export default function App() {
         if (!tabId) return;
         const cleanUrl = url && url !== 'about:blank' ? url : '';
         if (cleanUrl) {
-          setDetectedVideosByTab((prev) => {
+          setDetectedMediaByTab((prev) => {
             if (!prev[tabId] || prev[tabId].length === 0) return prev;
             const first = prev[tabId][0];
-            if (first && first.pageUrl === cleanUrl) return prev;
+            if (
+              first &&
+              first.pageUrl &&
+              extractDomain(first.pageUrl) === extractDomain(cleanUrl)
+            ) {
+              return prev;
+            }
             const next = { ...prev };
             delete next[tabId];
             return next;
@@ -979,70 +978,126 @@ export default function App() {
         url,
         pageUrl,
         title,
+        filename,
+        mediaType,
         format,
         quality,
         mimeType,
         sizeBytes,
+        referer,
+        userAgent,
+        cookies,
       }) => {
         if (!tabId || !url) return;
-        setDetectedVideosByTab((prev) => {
+        setDetectedMediaByTab((prev) => {
           const existing = prev[tabId] || [];
           const matchIdx = existing.findIndex((s) => s.url === url);
+          const lowerMime = (mimeType || '').toLowerCase();
+          const upperFmt = (format || '').toUpperCase().trim();
+          const normalizedFormat: DetectedMediaFormat =
+            upperFmt === 'M4A'
+              ? 'M4A'
+              : upperFmt === 'MP3'
+                ? 'MP3'
+                : upperFmt === 'AAC'
+                  ? 'AAC'
+                  : upperFmt === 'M3U8' || upperFmt === 'HLS/M3U8' || upperFmt === 'HLS'
+                    ? 'M3U8'
+                    : upperFmt === 'WEBM'
+                      ? 'WEBM'
+                      : upperFmt === 'OGG' || upperFmt === 'OPUS'
+                        ? 'OGG'
+                        : upperFmt === 'MKV'
+                          ? 'MKV'
+                          : upperFmt === 'AUDIO' || upperFmt === 'AUDIO STREAM'
+                            ? 'AUDIO'
+                            : upperFmt === 'VIDEO'
+                              ? 'VIDEO'
+                              : upperFmt === 'MP4' || upperFmt === 'MP4 VIDEO'
+                                ? 'MP4'
+                                : lowerMime.startsWith('audio/')
+                                  ? 'AUDIO'
+                                  : 'MP4';
+          const resolvedMediaType: 'audio' | 'video' =
+            mediaType === 'audio' ||
+            normalizedFormat === 'M4A' ||
+            normalizedFormat === 'MP3' ||
+            normalizedFormat === 'AAC' ||
+            normalizedFormat === 'OGG' ||
+            normalizedFormat === 'AUDIO' ||
+            lowerMime.startsWith('audio/')
+              ? 'audio'
+              : 'video';
+          const fallbackExt =
+            normalizedFormat === 'M3U8'
+              ? 'm3u8'
+              : normalizedFormat === 'M4A'
+                ? 'm4a'
+                : normalizedFormat === 'MP3'
+                  ? 'mp3'
+                  : normalizedFormat === 'AAC'
+                    ? 'aac'
+                    : normalizedFormat === 'WEBM'
+                      ? 'webm'
+                      : normalizedFormat === 'OGG'
+                        ? 'ogg'
+                        : normalizedFormat === 'MKV'
+                          ? 'mkv'
+                          : resolvedMediaType === 'audio'
+                            ? 'm4a'
+                            : 'mp4';
+          const resolvedFilename =
+            filename?.trim() ||
+            extractDownloadMetadata(url).filename ||
+            `${(title || 'orvix_media').replace(/[\\/:*?"<>|]+/g, '_').slice(0, 60)}.${fallbackExt}`;
+
           if (matchIdx >= 0) {
             const current = existing[matchIdx];
-            const updated: DetectedVideoStream = {
+            const updated: DetectedMediaItem = {
               ...current,
               title: title || current.title,
+              filename: filename?.trim() || current.filename,
+              mediaType: resolvedMediaType,
+              format: normalizedFormat,
               quality: quality || current.quality,
               mimeType: mimeType || current.mimeType,
               sizeBytes:
                 sizeBytes && sizeBytes > 0 ? sizeBytes : current.sizeBytes,
+              referer: referer || current.referer,
+              userAgent: userAgent || current.userAgent,
+              cookies: cookies || current.cookies,
             };
             const clone = [...existing];
             clone[matchIdx] = updated;
             return { ...prev, [tabId]: clone };
           }
-          const upperFmt = (format || 'MP4').toUpperCase();
-          const normalizedFormat: DetectedVideoStream['format'] =
-            upperFmt === 'HLS/M3U8' ||
-            upperFmt === 'WEBM' ||
-            upperFmt === 'MKV' ||
-            upperFmt === 'DASH' ||
-            upperFmt === 'VIDEO'
-              ? upperFmt
-              : 'MP4';
-          const nextStream: DetectedVideoStream = {
-            id: `vid-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+
+          const nextItem: DetectedMediaItem = {
+            id: `media-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             tabId,
             url,
             pageUrl,
             title,
+            filename: resolvedFilename,
+            mediaType: resolvedMediaType,
             format: normalizedFormat,
             quality,
             mimeType,
             sizeBytes,
+            referer: referer || pageUrl,
+            userAgent,
+            cookies,
             detectedAt: Date.now(),
           };
           return {
             ...prev,
-            [tabId]: [nextStream, ...existing].slice(0, 30),
+            [tabId]: [nextItem, ...existing].slice(0, 40),
           };
         });
       },
-      onVideoFabClicked: ({ tabId, pageUrl }) => {
-        const currentTab = tabsRef.current.find(
-          (t) => t.id === (tabId || activeTabIdRef.current)
-        );
-        const resolvedPageUrl = pageUrl || currentTab?.url || '';
+      onVideoFabClicked: () => {
         setActiveSheet(null);
-        if (isSupportedVideoPlatformUrl(resolvedPageUrl)) {
-          setVideoSnifferOpen(false);
-          setVideoDownloaderPrefillUrl(resolvedPageUrl);
-          setVideoDownloaderOpen(true);
-        } else {
-          setVideoDownloaderOpen(false);
-          setVideoSnifferOpen(true);
-        }
+        setDetectedMediaOpen(true);
       },
     });
   }, [recordHistoryVisit, startFileDownload, settings.downloadThreads]);
@@ -1140,19 +1195,8 @@ export default function App() {
       // 0. Open internal Downloads URL (`orvix://downloads/`) as a full-screen standalone overlay
       if (isDownloadsInternalUrl(resolvedUrl)) {
         setActiveSheet(null);
-        setVideoDownloaderOpen(false);
-        setVideoSnifferOpen(false);
+        setDetectedMediaOpen(false);
         setDownloadsOverlayOpen(true);
-        return;
-      }
-
-      // 0b. Open internal Video Downloader (`orvix://video-downloader`) tool page
-      if (isVideoDownloaderInternalUrl(resolvedUrl)) {
-        setActiveSheet(null);
-        setDownloadsOverlayOpen(false);
-        setVideoSnifferOpen(false);
-        setVideoDownloaderPrefillUrl('');
-        setVideoDownloaderOpen(true);
         return;
       }
 
@@ -1261,17 +1305,8 @@ export default function App() {
     ) => {
       if (isDownloadsInternalUrl(rawUrl)) {
         setActiveSheet(null);
-        setVideoDownloaderOpen(false);
-        setVideoSnifferOpen(false);
+        setDetectedMediaOpen(false);
         setDownloadsOverlayOpen(true);
-        return;
-      }
-      if (isVideoDownloaderInternalUrl(rawUrl)) {
-        setActiveSheet(null);
-        setDownloadsOverlayOpen(false);
-        setVideoSnifferOpen(false);
-        setVideoDownloaderPrefillUrl('');
-        setVideoDownloaderOpen(true);
         return;
       }
       if (!openInNewTab) {
@@ -1363,18 +1398,12 @@ export default function App() {
       const resolvedUrl = resolveInputToUrl(incoming, settings.searchEngine);
       if (!resolvedUrl) return;
       setDownloadsOverlayOpen(false);
-      setVideoDownloaderOpen(false);
-      setVideoSnifferOpen(false);
+      setDetectedMediaOpen(false);
       setActiveSheet(null);
       setContextMenu(null);
       setPreviewImage(null);
       if (isDownloadsInternalUrl(resolvedUrl)) {
         setDownloadsOverlayOpen(true);
-        return;
-      }
-      if (isVideoDownloaderInternalUrl(resolvedUrl)) {
-        setVideoDownloaderPrefillUrl('');
-        setVideoDownloaderOpen(true);
         return;
       }
       openUrlInTab(resolvedUrl, true, false);
@@ -1466,7 +1495,7 @@ export default function App() {
       });
 
       void closeNativeWebViewTab(id);
-      setDetectedVideosByTab((prev) => {
+      setDetectedMediaByTab((prev) => {
         if (!(id in prev)) return prev;
         const next = { ...prev };
         delete next[id];
@@ -1591,10 +1620,6 @@ export default function App() {
   const isDownloadsOpen =
     downloadsOverlayOpen || Boolean(activeTab && isDownloadsInternalUrl(activeTab.url));
 
-  const isVideoDownloaderOpen =
-    videoDownloaderOpen ||
-    Boolean(activeTab && isVideoDownloaderInternalUrl(activeTab.url));
-
   const handleCloseDownloadsOverlay = useCallback(() => {
     setDownloadsOverlayOpen(false);
     if (activeTab && isDownloadsInternalUrl(activeTab.url)) {
@@ -1606,30 +1631,10 @@ export default function App() {
     }
   }, [activeTab, tabs.length, handleCloseTab, handleHome]);
 
-  const handleCloseVideoDownloader = useCallback(() => {
-    setVideoDownloaderOpen(false);
-    if (activeTab && isVideoDownloaderInternalUrl(activeTab.url)) {
-      if (tabs.length > 1 && !activeTab.isPinned) {
-        handleCloseTab(activeTab.id);
-      } else {
-        handleHome();
-      }
-    }
-  }, [activeTab, tabs.length, handleCloseTab, handleHome]);
-
-  const handleOpenVideoDownloader = useCallback((prefillUrl = '') => {
-    setActiveSheet(null);
-    setDownloadsOverlayOpen(false);
-    setVideoSnifferOpen(false);
-    setVideoDownloaderPrefillUrl(prefillUrl);
-    setVideoDownloaderOpen(true);
-  }, []);
-
   const hasOverlayOpen = Boolean(
     activeSheet ||
       isDownloadsOpen ||
-      isVideoDownloaderOpen ||
-      videoSnifferOpen ||
+      detectedMediaOpen ||
       contextMenu ||
       previewImage ||
       addToHomeOpen ||
@@ -1644,7 +1649,7 @@ export default function App() {
   }, [hasOverlayOpen]);
 
   // Android Hardware / Gesture Back Button Listener
-  // Checks and closes any open Image Viewer, Context Menu, Video Sniffer, Video Downloader,
+  // Checks and closes any open Image Viewer, Context Menu, Detected Media dialog,
   // Downloads 3-dot dropdown/settings, Downloads overlay, Browser Menu/Sheets, or Address Bar focus first.
   useEffect(() => {
     const unregister = registerHardwareBackButton(() => {
@@ -1656,8 +1661,11 @@ export default function App() {
         setContextMenu(null);
         return;
       }
-      if (videoSnifferOpen) {
-        setVideoSnifferOpen(false);
+      if (detectedMediaOpen) {
+        if (detectedMediaBackRef.current?.()) {
+          return;
+        }
+        setDetectedMediaOpen(false);
         return;
       }
       if (pinModal) {
@@ -1666,13 +1674,6 @@ export default function App() {
       }
       if (addToHomeOpen) {
         setAddToHomeOpen(false);
-        return;
-      }
-      if (isVideoDownloaderOpen) {
-        if (videoDownloaderBackRef.current?.()) {
-          return;
-        }
-        handleCloseVideoDownloader();
         return;
       }
       if (isDownloadsOpen) {
@@ -1756,11 +1757,9 @@ export default function App() {
   }, [
     previewImage,
     contextMenu,
-    videoSnifferOpen,
+    detectedMediaOpen,
     pinModal,
     addToHomeOpen,
-    isVideoDownloaderOpen,
-    handleCloseVideoDownloader,
     isDownloadsOpen,
     handleCloseDownloadsOverlay,
     activeSheet,
@@ -2352,6 +2351,109 @@ export default function App() {
         activeTab && activeTab.historyIndex < activeTab.historyStack.length - 1
       );
 
+  const activeDetectedMedia = useMemo(() => {
+    if (!activeTab) return [];
+    return detectedMediaByTab[activeTab.id] || [];
+  }, [activeTab, detectedMediaByTab]);
+
+  const handleOpenDetectedMedia = useCallback(() => {
+    setActiveSheet(null);
+    setDetectedMediaOpen(true);
+  }, []);
+
+  const handleDownloadDetectedMediaItem = useCallback(
+    (item: DetectedMediaItem) => {
+      const lowerMime = (item.mimeType || '').toLowerCase();
+      const ext =
+        item.format === 'M3U8' || lowerMime.includes('mpegurl')
+          ? 'm3u8'
+          : item.format === 'M4A' || lowerMime.includes('mp4a') || lowerMime.includes('m4a')
+            ? 'm4a'
+            : item.format === 'MP3' || lowerMime.includes('audio/mpeg')
+              ? 'mp3'
+              : item.format === 'AAC' || lowerMime.includes('audio/aac')
+                ? 'aac'
+                : item.format === 'WEBM' || lowerMime.includes('webm')
+                  ? 'webm'
+                  : item.format === 'OGG' || lowerMime.includes('ogg') || lowerMime.includes('opus')
+                    ? 'ogg'
+                    : item.format === 'MKV' || lowerMime.includes('matroska')
+                      ? 'mkv'
+                      : item.mediaType === 'audio'
+                        ? 'm4a'
+                        : 'mp4';
+
+      let resolvedFilename = item.filename?.trim() || '';
+      if (!resolvedFilename) {
+        const cleanBase = (item.title || 'orvix_media')
+          .replace(/[\\/:*?"<>|]+/g, '_')
+          .replace(/\s+/g, '_')
+          .slice(0, 64);
+        const qualityPart = item.quality
+          ? `_${item.quality.replace(/\s+/g, '_')}`
+          : '';
+        resolvedFilename = `${cleanBase}${qualityPart}.${ext}`;
+      } else if (!/\.[a-z0-9]{2,5}$/i.test(resolvedFilename)) {
+        resolvedFilename = `${resolvedFilename}.${ext}`;
+      }
+
+      startFileDownload(item.url, false, {
+        filename: resolvedFilename,
+        totalBytes: item.sizeBytes,
+        referer: item.referer || item.pageUrl || activeTab?.url,
+        mimeType: item.mimeType,
+        userAgent: item.userAgent,
+        cookies: item.cookies,
+      });
+    },
+    [activeTab?.url, startFileDownload]
+  );
+
+  const handleDownloadMultipleMedia = useCallback(
+    (itemsToDownload: DetectedMediaItem[]) => {
+      if (itemsToDownload.length === 0) return;
+      itemsToDownload.forEach((item) => handleDownloadDetectedMediaItem(item));
+      if (itemsToDownload.length > 1) {
+        showToast(`Downloading ${itemsToDownload.length} files`);
+      }
+    },
+    [handleDownloadDetectedMediaItem, showToast]
+  );
+
+  const handleRemoveDetectedMedia = useCallback(
+    (item: DetectedMediaItem) => {
+      const targetTabId = item.tabId || activeTab?.id;
+      if (!targetTabId) return;
+      setDetectedMediaByTab((prev) => {
+        const current = prev[targetTabId];
+        if (!current) return prev;
+        const filtered = current.filter(
+          (entry) => entry.id !== item.id && entry.url !== item.url
+        );
+        return { ...prev, [targetTabId]: filtered };
+      });
+      void removeNativeDetectedMedia(targetTabId, item.url);
+      showToast('Removed link');
+    },
+    [activeTab?.id, showToast]
+  );
+
+  const handleClearDetectedMedia = useCallback(() => {
+    if (!activeTab) return;
+    setDetectedMediaByTab((prev) => {
+      if (!(activeTab.id in prev)) return prev;
+      const next = { ...prev };
+      delete next[activeTab.id];
+      return next;
+    });
+    void clearNativeDetectedMedia(activeTab.id);
+    showToast('Cleared detected media');
+  }, [activeTab, showToast]);
+
+  const handleResetDetectedMedia = useCallback(() => {
+    showToast('Filters reset');
+  }, [showToast]);
+
   return (
     <div
       className={`h-dvh w-full flex flex-col overflow-hidden transition-colors duration-200 ${
@@ -2386,6 +2488,8 @@ export default function App() {
           history={history}
           shortcuts={shortcuts}
           clipboardUrl={clipboardUrl}
+          detectedMediaCount={activeDetectedMedia.length}
+          onOpenDetectedMedia={handleOpenDetectedMedia}
           onNavigate={navigateActiveTab}
           onSelectSearchEngine={(engine: SearchEngineId) =>
             updateSettings({ searchEngine: engine })
@@ -2414,9 +2518,7 @@ export default function App() {
 
       {/* Full-Height Primary Viewport: Clean #121516 New Tab Canvas OR Embedded Web Page */}
       {activeTab &&
-      (activeTab.url === '' ||
-        isDownloadsInternalUrl(activeTab.url) ||
-        isVideoDownloaderInternalUrl(activeTab.url)) ? (
+      (activeTab.url === '' || isDownloadsInternalUrl(activeTab.url)) ? (
         <HomePage
           isIncognito={activeTab.isIncognito}
           showSpeedDial={settings.showSpeedDialOnNewTab}
@@ -2477,30 +2579,6 @@ export default function App() {
         />
       ) : null}
 
-      {/* Floating Download Video Pill Button (Web Preview; Android renders native pill above WebView) */}
-      {!hasNativeOrvixWebView() &&
-        !hasOverlayOpen &&
-        settings.streamSnifferEnabled &&
-        activeTab &&
-        activeTab.url &&
-        !isInternalBrowserUrl(activeTab.url) &&
-        ((detectedVideosByTab[activeTab.id]?.length ?? 0) > 0 ||
-          isSupportedVideoPlatformUrl(activeTab.url)) && (
-          <button
-            type="button"
-            onClick={() => {
-              if (isSupportedVideoPlatformUrl(activeTab.url)) {
-                handleOpenVideoDownloader(activeTab.url);
-              } else {
-                setVideoSnifferOpen(true);
-              }
-            }}
-            className="fixed right-4 bottom-5 z-30 h-10 px-4 rounded-full bg-[#161B1F]/95 border border-emerald-500 text-[#F1F5F9] text-[13px] font-semibold shadow-xl flex items-center gap-1.5 hover:bg-[#1E252B] active:scale-95 transition-all"
-          >
-            <span>↓ Download Video</span>
-          </button>
-        )}
-
       {/* Overlays, Sheets & Modals */}
       <AnimatePresence>
         {activeSheet === 'tabs' && activeTab && (
@@ -2528,6 +2606,7 @@ export default function App() {
             settings={settings}
             bookmarkCount={bookmarks.length}
             downloadCount={downloads.length}
+            detectedMediaCount={activeDetectedMedia.length}
             historyCount={history.length}
             pageBlockedCount={activeTab.pageBlockedCount ?? 0}
             isCurrentSiteWhitelisted={isCurrentSiteWhitelisted}
@@ -2553,11 +2632,7 @@ export default function App() {
               })
             }
             onOpenDownloadsTab={handleOpenDownloadsTab}
-            onOpenVideoDownloader={() =>
-              handleOpenVideoDownloader(
-                isSupportedVideoPlatformUrl(activeTab.url) ? activeTab.url : ''
-              )
-            }
+            onOpenDetectedMedia={handleOpenDetectedMedia}
             onOpenSheet={handleOpenSheet}
             onTranslatePage={handleTranslatePage}
           />
@@ -2692,63 +2767,21 @@ export default function App() {
           />
         )}
 
-        {/* Smart Video Sniffer Bottom-Sheet Modal */}
-        {videoSnifferOpen && activeTab && (
-          <VideoSnifferSheet
-            streams={detectedVideosByTab[activeTab.id] || []}
-            pageUrl={activeTab.url}
-            onClose={() => setVideoSnifferOpen(false)}
-            onDownloadStream={(stream) => {
-              const ext =
-                stream.format === 'HLS/M3U8'
-                  ? 'm3u8'
-                  : stream.format === 'WEBM'
-                    ? 'webm'
-                    : stream.format === 'MKV'
-                      ? 'mkv'
-                      : stream.format === 'DASH'
-                        ? 'mpd'
-                        : 'mp4';
-              const cleanBase = (stream.title || 'orvix_video')
-                .replace(/[\\/:*?"<>|]+/g, '_')
-                .replace(/\s+/g, '_')
-                .slice(0, 64);
-              const qualityPart = stream.quality ? `_${stream.quality}` : '';
-              const filename = `${cleanBase}${qualityPart}.${ext}`;
-              startFileDownload(stream.url, false, {
-                filename,
-                totalBytes: stream.sizeBytes,
-                referer: stream.pageUrl || activeTab.url,
-              });
-            }}
-            onOpenVideoDownloader={(prefill) =>
-              handleOpenVideoDownloader(prefill || activeTab.url)
+        {/* 1DM-Style Universal Detected Media Dialog ("File(s) detected!") */}
+        {detectedMediaOpen && activeTab && (
+          <DetectedMediaDialog
+            items={activeDetectedMedia}
+            onClose={() => setDetectedMediaOpen(false)}
+            onDownloadItem={handleDownloadDetectedMediaItem}
+            onDownloadMultiple={handleDownloadMultipleMedia}
+            onCopyLink={(url) => handleCopyText(url, 'Download link copied')}
+            onShareLink={(item) =>
+              handleShareCustomUrl(item.url, item.filename || item.title || 'Media Link')
             }
-          />
-        )}
-
-        {/* Built-in Multi-Platform Video Downloader Tool (orvix://video-downloader) */}
-        {isVideoDownloaderOpen && (
-          <VideoDownloaderPage
-            initialUrl={videoDownloaderPrefillUrl}
-            resolverEndpoint={
-              settings.videoResolverEndpoint || DEFAULT_VIDEO_RESOLVER_ENDPOINT
-            }
-            resolverApiKey={settings.videoResolverApiKey || ''}
-            onUpdateResolverConfig={(endpoint, apiKey) =>
-              updateSettings({
-                videoResolverEndpoint: endpoint,
-                videoResolverApiKey: apiKey,
-              })
-            }
-            onStartDownload={(downloadUrl, filename, _mimeType, referer) => {
-              startFileDownload(downloadUrl, false, {
-                filename,
-                referer,
-              });
-            }}
-            onClose={handleCloseVideoDownloader}
-            backHandlerRef={videoDownloaderBackRef}
+            onRemoveItem={handleRemoveDetectedMedia}
+            onClearAll={handleClearDetectedMedia}
+            onReset={handleResetDetectedMedia}
+            backHandlerRef={detectedMediaBackRef}
           />
         )}
 

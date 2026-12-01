@@ -63,18 +63,37 @@ export interface BrowserTab {
   desktopSite?: boolean;
 }
 
-export interface DetectedVideoStream {
+export type DetectedMediaFormat =
+  | 'MP4'
+  | 'M4A'
+  | 'MP3'
+  | 'AAC'
+  | 'M3U8'
+  | 'WEBM'
+  | 'OGG'
+  | 'MKV'
+  | 'AUDIO'
+  | 'VIDEO';
+
+export interface DetectedMediaItem {
   id: string;
   tabId: string;
   url: string;
   pageUrl: string;
   title?: string;
-  format: 'MP4' | 'HLS/M3U8' | 'WEBM' | 'MKV' | 'DASH' | 'VIDEO';
+  filename: string;
+  mediaType: 'audio' | 'video';
+  format: DetectedMediaFormat;
   quality?: string;
   mimeType?: string;
   sizeBytes?: number;
+  referer?: string;
+  userAgent?: string;
+  cookies?: string;
   detectedAt: number;
 }
+
+export type DetectedVideoStream = DetectedMediaItem;
 
 export interface ClosedTabEntry {
   title: string;
@@ -154,8 +173,6 @@ export interface BrowserSettings {
   askBeforeDownload: boolean;
   developerMode: boolean;
   streamSnifferEnabled: boolean;
-  videoResolverEndpoint: string;
-  videoResolverApiKey?: string;
   sitePermissions: SitePermissions;
 }
 

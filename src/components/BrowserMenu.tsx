@@ -45,6 +45,7 @@ interface BrowserMenuProps {
   settings: BrowserSettings;
   bookmarkCount: number;
   downloadCount: number;
+  detectedMediaCount: number;
   historyCount: number;
   pageBlockedCount: number;
   isCurrentSiteWhitelisted: boolean;
@@ -62,7 +63,7 @@ interface BrowserMenuProps {
   onToggleWhitelistCurrentSite: () => void;
   onToggleTheme: () => void;
   onOpenDownloadsTab: () => void;
-  onOpenVideoDownloader: () => void;
+  onOpenDetectedMedia: () => void;
   onOpenSheet: (sheet: ActiveSheet) => void;
   onTranslatePage: (lang: TranslateLanguage) => void;
 }
@@ -78,6 +79,7 @@ export const BrowserMenu: React.FC<BrowserMenuProps> = ({
   settings,
   bookmarkCount,
   downloadCount,
+  detectedMediaCount,
   historyCount,
   pageBlockedCount,
   isCurrentSiteWhitelisted,
@@ -95,7 +97,7 @@ export const BrowserMenu: React.FC<BrowserMenuProps> = ({
   onToggleWhitelistCurrentSite,
   onToggleTheme,
   onOpenDownloadsTab,
-  onOpenVideoDownloader,
+  onOpenDetectedMedia,
   onOpenSheet,
   onTranslatePage,
 }) => {
@@ -269,10 +271,18 @@ export const BrowserMenu: React.FC<BrowserMenuProps> = ({
             }}
           />
           <MenuActionRow
-            icon={<Film className="w-[18px] h-[18px] text-emerald-500" />}
-            label="Video Downloader"
+            icon={
+              <Film
+                className={`w-[18px] h-[18px] ${
+                  detectedMediaCount > 0 ? 'text-red-500' : 'text-emerald-500'
+                }`}
+              />
+            }
+            label="Detected Media"
+            meta={detectedMediaCount > 0 ? `${detectedMediaCount}` : undefined}
+            metaHighlight={detectedMediaCount > 0}
             onClick={() => {
-              onOpenVideoDownloader();
+              onOpenDetectedMedia();
               onClose();
             }}
           />
@@ -368,6 +378,7 @@ interface MenuActionRowProps {
   icon: React.ReactNode;
   label: string;
   meta?: string;
+  metaHighlight?: boolean;
   disabled?: boolean;
   onClick: () => void;
 }
@@ -376,6 +387,7 @@ const MenuActionRow: React.FC<MenuActionRowProps> = ({
   icon,
   label,
   meta,
+  metaHighlight = false,
   disabled,
   onClick,
 }) => (
@@ -390,7 +402,13 @@ const MenuActionRow: React.FC<MenuActionRowProps> = ({
       <span className="text-[13.5px] truncate">{label}</span>
     </span>
     {meta && (
-      <span className="font-mono text-xs text-slate-400 dark:text-[#9AA0A6] tabular-nums shrink-0">
+      <span
+        className={
+          metaHighlight
+            ? 'inline-flex items-center justify-center min-w-[20px] h-[19px] px-1.5 rounded-full bg-red-600 text-white font-mono text-[11px] font-bold tabular-nums shrink-0'
+            : 'font-mono text-xs text-slate-400 dark:text-[#9AA0A6] tabular-nums shrink-0'
+        }
+      >
         {meta}
       </span>
     )}

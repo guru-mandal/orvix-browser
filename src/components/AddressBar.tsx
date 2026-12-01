@@ -21,6 +21,7 @@ import {
   Pencil,
   Eye,
   EyeOff,
+  Download,
 } from 'lucide-react';
 import {
   ORVIX_APP_ICON,
@@ -65,6 +66,8 @@ interface AddressBarProps {
   onHome: () => void;
   onRefreshOrStop: () => void;
   onOpenMenu: () => void;
+  detectedMediaCount?: number;
+  onOpenDetectedMedia?: () => void;
   onOverlayChange?: (open: boolean) => void;
   dismissSignal?: number;
 }
@@ -202,6 +205,8 @@ export const AddressBar: React.FC<AddressBarProps> = ({
   onHome,
   onRefreshOrStop,
   onOpenMenu,
+  detectedMediaCount = 0,
+  onOpenDetectedMedia,
   onOverlayChange,
   dismissSignal,
 }) => {
@@ -1022,8 +1027,37 @@ export const AddressBar: React.FC<AddressBarProps> = ({
           )}
         </div>
 
-        {/* 3. Far Right (Outside Search Pill): Circular Reload/Refresh + Vertical Three-Dot (⋮) Menu */}
+        {/* 3. Far Right (Outside Search Pill): Live 1DM Media Grabber Badge + Reload + 3-Dot Menu */}
         <div className="flex items-center gap-0.5 shrink-0">
+          {onOpenDetectedMedia && (
+            <button
+              type="button"
+              onClick={onOpenDetectedMedia}
+              aria-label={
+                detectedMediaCount > 0
+                  ? `${detectedMediaCount} media files detected — tap to open`
+                  : 'Detected Media Grabber'
+              }
+              title={
+                detectedMediaCount > 0
+                  ? `${detectedMediaCount} media file(s) detected`
+                  : 'Detected Media'
+              }
+              className={`relative flex items-center justify-center w-9 h-9 rounded-full transition-all active:scale-95 shrink-0 ${
+                detectedMediaCount > 0
+                  ? 'bg-red-500/18 text-red-500 dark:text-red-400 ring-1 ring-red-500/50 hover:bg-red-500/25'
+                  : iconBtnClass
+              }`}
+            >
+              <Download className="w-[18px] h-[18px]" strokeWidth={2.1} />
+              {detectedMediaCount > 0 && (
+                <span className="absolute -top-0.5 -right-0.5 min-w-[17px] h-[17px] px-1 rounded-full bg-red-600 text-white text-[10px] font-bold font-mono leading-none flex items-center justify-center shadow-md ring-2 ring-white dark:ring-[#1e2124] tabular-nums">
+                  {detectedMediaCount > 99 ? '99+' : detectedMediaCount}
+                </span>
+              )}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onRefreshOrStop}
