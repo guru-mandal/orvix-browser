@@ -2822,7 +2822,7 @@ export default function App() {
         style={{
           marginTop: isTopBarCollapsed ? `-${topBarHeight}px` : '0px',
         }}
-        className={`relative z-30 shrink-0 transition-[margin-top,opacity] duration-200 ease-out will-change-[margin-top] ${
+        className={`relative z-40 isolate shrink-0 transition-[margin-top,opacity] duration-200 ease-out will-change-[margin-top] ${
           isTopBarCollapsed ? 'opacity-0 pointer-events-none' : 'opacity-100'
         }`}
       >
