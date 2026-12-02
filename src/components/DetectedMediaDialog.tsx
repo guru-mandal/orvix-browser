@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Hls from 'hls.js';
+import dashjs from 'dashjs';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Check,
@@ -116,7 +117,10 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
+  const dashPlayerRef = useRef<any>(null);
   const activeProxyUrlRef = useRef<string | null>(null);
+  const [dashTrackSummary, setDashTrackSummary] = useState('');
+  const [drmDetected, setDrmDetected] = useState(false);
 
   const filteredAndSortedItems = useMemo(() => {
     const uniqueItems = Array.from(new Map(items.map((item) => [item.url.replace(/([?&])(range|rn|rbuf|alr|cpn|ump|srfvp)=[^&]*/gi, '$1').replace(/[?&]+$/, ''), item])).values());
@@ -153,6 +157,10 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
   }, [items]);
 
   const closePreview = useCallback(() => {
+    if (dashPlayerRef.current) {
+      try { dashPlayerRef.current.reset(); } catch { /* Ignore DASH teardown errors */ }
+      dashPlayerRef.current = null;
+    }
     if (hlsRef.current) {
       try {
         hlsRef.current.destroy();
@@ -176,6 +184,8 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
     setPlaybackRate(1);
     setHlsLevels([]);
     setSelectedHlsLevel(-1);
+    setDashTrackSummary('');
+    setDrmDetected(false);
     setCurrentTime(0);
     setDuration(0);
     setIsSeeking(false);
@@ -283,14 +293,18 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
     setSelectedHlsLevel(-1);
 
     void (async () => {
-      const proxied = await createNativePreviewProxyUrl({
-        url: previewItem.url,
-        referer: previewItem.referer || previewItem.pageUrl || undefined,
-        userAgent: previewItem.userAgent || undefined,
-        cookies: previewItem.cookies || undefined,
-        mimeType: previewItem.mimeType || undefined,
-        format: previewItem.format,
-      });
+      // DASH manifests contain relative segment URLs. The native proxy rewrites HLS
+      // playlists only, so DASH is loaded directly to preserve MPD URL resolution.
+      const proxied = previewItem.format === 'DASH'
+        ? null
+        : await createNativePreviewProxyUrl({
+            url: previewItem.url,
+            referer: previewItem.referer || previewItem.pageUrl || undefined,
+            userAgent: previewItem.userAgent || undefined,
+            cookies: previewItem.cookies || undefined,
+            mimeType: previewItem.mimeType || undefined,
+            format: previewItem.format,
+          });
 
       if (cancelled) {
         if (proxied) {
@@ -323,27 +337,61 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
     };
   }, [previewItem]);
 
-  // Attach resolved stream URL (including HLS .m3u8 via hls.js) to <audio> or <video>
+  // Attach HLS, MPEG-DASH, or progressive media to the preview element.
   useEffect(() => {
     if (!previewItem || !previewUrl) return;
     const mediaEl: HTMLMediaElement | null =
       previewItem.mediaType === 'audio' ? audioRef.current : videoRef.current;
     if (!mediaEl) return;
 
+    if (dashPlayerRef.current) {
+      try { dashPlayerRef.current.reset(); } catch { /* Ignore DASH teardown errors */ }
+      dashPlayerRef.current = null;
+    }
     if (hlsRef.current) {
-      try {
-        hlsRef.current.destroy();
-      } catch {
-        // Ignore teardown errors
-      }
+      try { hlsRef.current.destroy(); } catch { /* Ignore HLS teardown errors */ }
       hlsRef.current = null;
     }
 
+    const useDash = previewItem.format === 'DASH' ||
+      Boolean(previewItem.mimeType?.toLowerCase().includes('dash+xml'));
     const useHls = isHlsMediaItem(previewItem);
     let mediaRecoveryAttempts = 0;
     let networkRecoveryAttempts = 0;
+    const onEncrypted = () => setDrmDetected(true);
+    mediaEl.addEventListener('encrypted', onEncrypted);
 
-    if (useHls && Hls.isSupported()) {
+    if (useDash) {
+      // dash.js synchronizes audio and video AdaptationSets declared by the MPD.
+      // The manifest/segment host must permit cross-origin requests (CORS).
+      try {
+        const player = dashjs.MediaPlayer().create();
+        dashPlayerRef.current = player;
+        player.on(dashjs.MediaPlayer.events.STREAM_INITIALIZED, () => {
+          try {
+            const audioTracks = player.getTracksFor('audio') || [];
+            const videoTracks = player.getTracksFor('video') || [];
+            setDashTrackSummary(
+              `${videoTracks.length} video track(s) · ${audioTracks.length} audio track(s) · synchronized playback`
+            );
+          } catch {
+            setDashTrackSummary('DASH audio/video tracks synchronized by the player');
+          }
+          setIsBuffering(false);
+          void mediaEl.play().catch(() => {
+            // Autoplay may wait for a user tap.
+          });
+        });
+        player.on(dashjs.MediaPlayer.events.ERROR, () => {
+          setIsBuffering(false);
+          setPreviewError(true);
+        });
+        player.initialize(mediaEl as HTMLMediaElement, previewUrl, true);
+      } catch {
+        setIsBuffering(false);
+        setPreviewError(true);
+      }
+    } else if (useHls && Hls.isSupported()) {
       const hls = new Hls({
         enableWorker: true,
         lowLatencyMode: false,
@@ -352,36 +400,31 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
       hlsRef.current = hls;
 
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        setHlsLevels(hls.levels.map((level, index) => ({ label: `${level.height ? `${level.height}p` : `${Math.round((level.bitrate || 0) / 1000)} kbps`}${level.name ? ` · ${level.name}` : ''}`, index })));
+        setHlsLevels(hls.levels.map((level, index) => ({
+          label: `${level.height ? `${level.height}p` : `${Math.round((level.bitrate || 0) / 1000)} kbps`}${level.name ? ` · ${level.name}` : ''}`,
+          index,
+        })));
         setSelectedHlsLevel(-1);
         setIsBuffering(false);
         void mediaEl.play().catch(() => {
-          // Autoplay may wait for user tap
+          // Autoplay may wait for a user tap.
         });
       });
 
       hls.on(Hls.Events.ERROR, (_event, data) => {
         if (!data.fatal) return;
-        if (
-          data.type === Hls.ErrorTypes.NETWORK_ERROR &&
-          networkRecoveryAttempts < 2
-        ) {
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRecoveryAttempts < 2) {
           networkRecoveryAttempts += 1;
           hls.startLoad();
           return;
         }
-        if (
-          data.type === Hls.ErrorTypes.MEDIA_ERROR &&
-          mediaRecoveryAttempts < 2
-        ) {
+        if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoveryAttempts < 2) {
           mediaRecoveryAttempts += 1;
           hls.recoverMediaError();
           return;
         }
         setIsBuffering(false);
-        if (!isProxyActive) {
-          setPreviewError(true);
-        }
+        setPreviewError(true);
       });
 
       hls.loadSource(previewUrl);
@@ -390,17 +433,18 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
       mediaEl.src = previewUrl;
       mediaEl.load();
       void mediaEl.play().catch(() => {
-        // Autoplay may wait for user tap
+        // Autoplay may wait for a user tap.
       });
     }
 
     return () => {
+      mediaEl.removeEventListener('encrypted', onEncrypted);
+      if (dashPlayerRef.current) {
+        try { dashPlayerRef.current.reset(); } catch { /* Ignore DASH teardown errors */ }
+        dashPlayerRef.current = null;
+      }
       if (hlsRef.current) {
-        try {
-          hlsRef.current.destroy();
-        } catch {
-          // Ignore teardown errors
-        }
+        try { hlsRef.current.destroy(); } catch { /* Ignore HLS teardown errors */ }
         hlsRef.current = null;
       }
       try {
@@ -408,7 +452,7 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
         mediaEl.removeAttribute('src');
         mediaEl.load();
       } catch {
-        // Ignore cleanup errors
+        // Ignore cleanup errors.
       }
     };
   }, [previewItem, previewUrl, isProxyActive]);
@@ -1205,7 +1249,22 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
                   </div>
                 )}
 
-                {previewItem.format === 'DASH' && <p className="text-[11.5px] text-sky-200 bg-sky-500/10 border border-sky-500/25 rounded-lg p-2.5">MPEG-DASH manifest detected. In-app DASH playback and separate audio/video track merging are not available yet. Downloading .mpd saves the manifest, not a merged video.</p>}
+                {previewItem.format === 'DASH' && (
+                  <div className="space-y-1.5">
+                    <p className="text-[11.5px] text-sky-200 bg-sky-500/10 border border-sky-500/25 rounded-lg p-2.5">
+                      MPEG-DASH playback is enabled. dash.js synchronizes audio and video AdaptationSets declared in the MPD. The source must permit cross-origin requests.
+                    </p>
+                    {dashTrackSummary && <p className="text-[11px] text-[#9AA0A6]">{dashTrackSummary}</p>}
+                    <p className="text-[11px] text-amber-200/90">
+                      Downloading .mpd saves only the manifest. A merged downloadable MP4 still requires a separate remuxing step.
+                    </p>
+                  </div>
+                )}
+                {drmDetected && (
+                  <p className="text-[11.5px] text-amber-200 bg-amber-500/10 border border-amber-500/25 rounded-lg p-2.5">
+                    DRM encryption detected. Playback depends on the website's authorized license and supported device DRM. Orvix does not bypass DRM or expose protected streams for download.
+                  </p>
+                )}
                 {previewError && (
                   <p className="text-[11.5px] text-amber-300 leading-relaxed bg-amber-500/10 border border-amber-500/25 rounded-lg p-2.5">
                     Preview failed. The URL may have expired, require site cookies/referer, use an unsupported codec, or be DRM-protected. Reopen the source page and detect it again.
