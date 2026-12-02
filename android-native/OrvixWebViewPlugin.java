@@ -757,7 +757,7 @@ public class OrvixWebViewPlugin extends Plugin {
         "(function(){try{" +
         "if(!/^https?:\\/\\//i.test(location.href||''))return;" +
         "if(window.__ORVIX_DYNAMIC_LAYOUT_SHIMMER__)return;window.__ORVIX_DYNAMIC_LAYOUT_SHIMMER__=true;" +
-        "var css='@keyframes orvixDynamicShimmer{0%{background-position:200% 0}100%{background-position:-200% 0}}.orvix-dynamic-shimmer{background-image:linear-gradient(90deg,rgba(255,255,255,0.03) 25%,rgba(255,255,255,0.09) 50%,rgba(255,255,255,0.03) 75%)!important;background-size:200% 100%!important;animation:orvixDynamicShimmer 1.2s linear infinite!important;}';" +
+        "var css='@keyframes orvixDynamicShimmer{0%{background-position:-200% 0}100%{background-position:200% 0}}.orvix-dynamic-shimmer{background-image:linear-gradient(90deg,rgba(255,255,255,0.03) 25%,rgba(255,255,255,0.09) 50%,rgba(255,255,255,0.03) 75%)!important;background-size:200% 100%!important;animation:orvixDynamicShimmer 1.2s linear infinite!important;}';" +
         "var st=document.createElement('style');st.id='orvix-dynamic-shimmer-css';st.textContent=css;(document.head||document.documentElement).appendChild(st);" +
         "var done=false,observer=null,timer=null;var cls='orvix-dynamic-shimmer';" +
         "function remove(el){if(el&&el.classList)el.classList.remove(cls);}" +
