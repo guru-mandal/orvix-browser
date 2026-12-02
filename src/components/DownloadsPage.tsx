@@ -80,10 +80,10 @@ const FILTER_CHIPS: {
   label: string;
 }[] = [
   { id: 'all', label: 'All' },
+  { id: 'videos', label: 'Video' },
   { id: 'audio', label: 'Audio' },
   { id: 'images', label: 'Images' },
   { id: 'other', label: 'Other' },
-  { id: 'videos', label: 'Videos' },
 ];
 
 const MONTHS_SHORT = [
@@ -192,6 +192,39 @@ const DownloadImageThumbnail: React.FC<{ item: DownloadItem }> = ({ item }) => {
         else setFailed(true);
       }}
     />
+  );
+};
+
+const DownloadVideoThumbnail: React.FC<{ item: DownloadItem }> = ({ item }) => {
+  const [preview, setPreview] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const src = item.localUri ? convertFileSrc(item.localUri) : item.url;
+  const captureFrame = () => {
+    const video = videoRef.current;
+    if (!video || !video.videoWidth || !video.videoHeight) { setFailed(true); return; }
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = 160;
+      canvas.height = Math.max(1, Math.round(160 * video.videoHeight / video.videoWidth));
+      const context = canvas.getContext('2d');
+      if (!context) throw new Error('Canvas unavailable');
+      context.drawImage(video, 0, 0, canvas.width, canvas.height);
+      setPreview(canvas.toDataURL('image/jpeg', 0.72));
+    } catch { setFailed(true); }
+  };
+  if (failed || !src) return <Film className="w-[18px] h-[18px] text-sky-400" />;
+  return (
+    <>
+      {preview ? <img src={preview} alt={item.filename} className="w-full h-full object-cover" /> : (
+        <video ref={videoRef} src={src} muted playsInline preload="metadata"
+          onLoadedMetadata={(event) => { try { event.currentTarget.currentTime = Math.min(0.5, event.currentTarget.duration || 0); } catch { setFailed(true); } }}
+          onSeeked={captureFrame} onError={() => setFailed(true)} className="hidden" />
+      )}
+      <span className="absolute inset-0 flex items-center justify-center pointer-events-none">
+        <span className="w-6 h-6 rounded-full bg-black/65 text-white flex items-center justify-center"><Play className="w-3 h-3 fill-current" /></span>
+      </span>
+    </>
   );
 };
 
@@ -553,8 +586,10 @@ export const DownloadsPage: React.FC<DownloadsPageProps> = ({
                               <div className="flex items-center gap-3.5">
                                 {/* Left: Rounded Square File-Type Icon */}
                                 <div className="w-[52px] h-[52px] rounded-xl bg-[#1c2422] border border-white/[0.06] flex items-center justify-center shrink-0 overflow-hidden">
-                                  {item.category === 'images' || /^(jpe?g|png|webp|gif|bmp|avif|heic|svg)$/i.test(item.extension) ? (
+                                  {item.category === 'images' || /^(jpe?g|png|webp|gif)$/i.test(item.extension) ? (
                                     <DownloadImageThumbnail item={item} />
+                                  ) : item.category === 'videos' || /^(mp4|mkv|webm)$/i.test(item.extension) ? (
+                                    <DownloadVideoThumbnail item={item} />
                                   ) : renderFileTypeIcon(item)}
                                 </div>
 
