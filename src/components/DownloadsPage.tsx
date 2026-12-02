@@ -40,7 +40,8 @@ interface DownloadsPageProps {
   onPauseDownload: (id: string) => void;
   onResumeDownload: (id: string) => void;
   onCancelDownload: (id: string) => void;
-  onOpenDownload: (item: DownloadItem) => void;\n  onSelectLocalFile: (file: File) => void;
+  onOpenDownload: (item: DownloadItem) => void;
+  onSelectLocalFile: (file: File) => void;
   onShareDownload: (item: DownloadItem) => void;
   onCopyLink: (url: string) => void;
   onDeleteDownload: (id: string) => void;
@@ -207,7 +208,8 @@ export const DownloadsPage: React.FC<DownloadsPageProps> = ({
   const [activeChip, setActiveChip] = useState<FilterChipId>('all');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
-  const searchInputRef = useRef<HTMLInputElement>(null);\n  const localFileInputRef = useRef<HTMLInputElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const localFileInputRef = useRef<HTMLInputElement>(null);
 
   // Per-row 3-dot action menu
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
