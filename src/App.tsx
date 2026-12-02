@@ -57,7 +57,7 @@ import {
   nativeWebViewReload,
   nativeWebViewStop,
   openExternalAppIntent,
-  openNativeDownloadedFile,
+  openNativeDownloadedFile,\n  readNativeDownloadedFileForViewer,
   pauseNativeDownload,
   registerAppLifecycleCleanup,
   registerExternalUrlIntentListener,
@@ -88,7 +88,7 @@ import {
 import { AddressBar } from './components/AddressBar';
 import { TabStrip } from './components/TabStrip';
 import { HomePage } from './components/HomePage';
-import { DownloadsPage } from './components/DownloadsPage';
+import { DownloadsPage } from './components/DownloadsPage';\nimport { FileViewerModal, FileViewerSource } from './components/FileViewerModal';
 import { WebViewport } from './components/WebViewport';
 import { TabSwitcher } from './components/TabSwitcher';
 import { BrowserMenu } from './components/BrowserMenu';
@@ -170,7 +170,7 @@ export default function App() {
   const [clipboardUrl, setClipboardUrl] = useState<string | null>(null);
   const [pinModal, setPinModal] = useState<PinModalState | null>(null);
   const [addToHomeOpen, setAddToHomeOpen] = useState(false);
-  const [downloadsOverlayOpen, setDownloadsOverlayOpen] = useState(false);
+  const [downloadsOverlayOpen, setDownloadsOverlayOpen] = useState(false);\n  const [fileViewerSource, setFileViewerSource] = useState<FileViewerSource | null>(null);
   const [detectedMediaByTab, setDetectedMediaByTab] = useState<
     Record<string, DetectedMediaItem[]>
   >({});
@@ -2298,61 +2298,46 @@ export default function App() {
   }, [executeImageDragAction, handlePreviewImageDragMove]);
 
   const handleOpenDownload = useCallback(
-    (item: DownloadItem) => {
+    async (item: DownloadItem) => {
       const ext = item.extension.toLowerCase();
-      const isImageFile =
-        item.category === 'images' ||
-        ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'avif'].includes(
-          ext
-        ) ||
-        Boolean(item.mimeType?.startsWith('image/'));
-
-      if (isImageFile) {
-        const canPreviewInOverlay = /^(https?:|data:)/i.test(item.url);
-        if (canPreviewInOverlay) {
-          setPreviewImage({
-            url: item.url,
-            title: item.filename,
-            downloadItem: item,
-          });
-          return;
-        }
-        if (hasNativeOrvixWebView()) {
-          void openNativeDownloadedFile({
-            localUri: item.localUri,
-            filename: item.filename,
-            mimeType: item.mimeType || 'image/*',
-          }).then((opened) => {
-            if (!opened) {
-              showToast('Unable to open downloaded image');
-            }
-          });
-          return;
-        }
-      }
-
-      if (hasNativeOrvixWebView()) {
-        void openNativeDownloadedFile({
+      if (hasNativeOrvixWebView() && item.localUri) {
+        const file = await readNativeDownloadedFileForViewer({
           localUri: item.localUri,
           filename: item.filename,
           mimeType: item.mimeType,
-        }).then((opened) => {
-          if (!opened) {
-            showToast('No app found to open this file');
-          }
         });
+        if (file?.dataUrl) {
+          setFileViewerSource({ name: item.filename, extension: ext, mimeType: file.mimeType || item.mimeType, dataUrl: file.dataUrl, size: file.size || item.totalBytes, isApk: ext === 'apk' });
+          return;
+        }
+        if (ext === 'apk') {
+          const opened = await openNativeDownloadedFile({ localUri: item.localUri, filename: item.filename, mimeType: item.mimeType || 'application/vnd.android.package-archive' });
+          if (!opened) showToast('Unable to start APK installer');
+          return;
+        }
+        showToast('File could not be previewed. Trying Android Open With.');
+        void openNativeDownloadedFile({ localUri: item.localUri, filename: item.filename, mimeType: item.mimeType });
         return;
       }
-
       if (/^https?:\/\//i.test(item.url)) {
-        setDownloadsOverlayOpen(false);
-        openUrlInTab(item.url, true, undefined, true);
+        setFileViewerSource({ name: item.filename, extension: ext, mimeType: item.mimeType, url: item.url, size: item.totalBytes, isApk: ext === 'apk' });
       } else {
-        showToast(`Saved: ${item.filename}`);
+        showToast('This download is not available for preview');
       }
     },
-    [openUrlInTab, showToast]
+    [showToast]
   );
+
+  const handleSelectLocalFile = useCallback((file: File) => {
+    const ext = file.name.split('.').pop()?.toLowerCase() || '';
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      setFileViewerSource({ name: file.name, extension: ext, mimeType: file.type || undefined, dataUrl, size: file.size, isApk: ext === 'apk' });
+    };
+    reader.onerror = () => showToast('Unable to read selected file');
+    reader.readAsDataURL(file);
+  }, [showToast]);
 
   const handleCopyUrl = useCallback(() => {
     if (!activeTab?.url) return;
@@ -3050,7 +3035,7 @@ export default function App() {
             onPauseDownload={handlePauseDownload}
             onResumeDownload={handleResumeDownload}
             onCancelDownload={handleCancelDownload}
-            onOpenDownload={handleOpenDownload}
+            onOpenDownload={handleOpenDownload}\n            onSelectLocalFile={handleSelectLocalFile}
             onShareDownload={(item) => {
               void shareUrlNative(item.url, item.filename).then((result) => {
                 if (result === 'copied') showToast('Download link copied');
@@ -3115,6 +3100,25 @@ export default function App() {
               startFileDownload(targetUrl, false, { referer })
             }
             onShareUrl={handleShareCustomUrl}
+          />
+        )}
+
+        {fileViewerSource && (
+          <FileViewerModal
+            source={fileViewerSource}
+            onClose={() => setFileViewerSource(null)}
+            onOpenExternal={() => {
+              if (fileViewerSource.isApk && fileViewerSource.dataUrl) {
+                showToast('Select an APK from Downloads to install it');
+              } else if (fileViewerSource.dataUrl) {
+                const anchor = document.createElement('a');
+                anchor.href = fileViewerSource.dataUrl;
+                anchor.download = fileViewerSource.name;
+                anchor.click();
+              } else if (fileViewerSource.url) {
+                void openExternalAppIntent(fileViewerSource.url);
+              }
+            }}
           />
         )}
 
