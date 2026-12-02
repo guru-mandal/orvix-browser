@@ -56,8 +56,8 @@ jobs:
             let gradle = fs.readFileSync(gradlePath, "utf8");
             const dependency = "implementation \"androidx.media3:media3-transformer:1.5.1\"";
             if (!gradle.includes("androidx.media3:media3-transformer")) {
-              if (!/dependencies\\s*\\{/.test(gradle)) throw new Error("Android dependencies block not found");
-              gradle = gradle.replace(/dependencies\\s*\\{/, match => match + "\\n    " + dependency);
+              if (!/dependencies\s*\{/.test(gradle)) throw new Error("Android dependencies block not found");
+              gradle = gradle.replace(/dependencies\s*\{/, match => match + "\n    " + dependency);
               fs.writeFileSync(gradlePath, gradle, "utf8");
             }
           '
