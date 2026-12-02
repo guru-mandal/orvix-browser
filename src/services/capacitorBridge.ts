@@ -1457,6 +1457,21 @@ export async function removeNativeDetectedMedia(
   }
 }
 
+export async function mergeNativeDashToMp4(options: {
+  url: string;
+  filename: string;
+}): Promise<{ success: boolean; filename?: string; uri?: string; sizeBytes?: number; error?: string } | null> {
+  const win = window as CapacitorWindow;
+  const plugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (!plugin?.mergeDashToMp4) return null;
+  try {
+    const result = await plugin.mergeDashToMp4(options);
+    return result?.success ? result : { success: false, error: 'Export did not complete' };
+  } catch (error) {
+    return { success: false, error: error instanceof Error ? error.message : 'DASH export failed' };
+  }
+}
+
 export async function createNativePreviewProxyUrl(options: {
   url: string;
   referer?: string;
