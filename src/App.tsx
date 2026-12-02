@@ -68,6 +68,7 @@ import {
   resumeNativeDownload,
   savePageOfflineSnapshot,
   setNativeTabDesktopMode,
+  shareImageNative,
   shareUrlNative,
   syncNativeAdBlock,
   syncNativeCustomHeaders,
@@ -102,6 +103,12 @@ import {
   ContextMenuPayload,
   ImagePreviewModal,
 } from './components/ContextMenuModal';
+import {
+  ImageDragAction,
+  ImageDragActionBar,
+  ImageDragSession,
+  computeImageDragHitAction,
+} from './components/ImageDragActionBar';
 import { Toast } from './components/Toast';
 
 interface BeforeInstallPromptEvent extends Event {
@@ -178,10 +185,19 @@ export default function App() {
   const [addressBarDismissSignal, setAddressBarDismissSignal] = useState(0);
   const [scrollBarHidden, setScrollBarHidden] = useState(false);
   const [topBarHeight, setTopBarHeight] = useState(93);
+  const [imageDragSession, setImageDragSession] = useState<ImageDragSession | null>(null);
+  const [imageDragHoveredAction, setImageDragHoveredAction] = useState<ImageDragAction | null>(null);
   const [deferredInstallPrompt, setDeferredInstallPrompt] =
     useState<BeforeInstallPromptEvent | null>(null);
 
   const topBarRef = useRef<HTMLDivElement | null>(null);
+  const imageDragZoneRefs = useRef<Record<ImageDragAction, HTMLDivElement | null>>({
+    copy: null,
+    download: null,
+    share: null,
+  });
+  const imageDragSessionRef = useRef<ImageDragSession | null>(null);
+  const imageDragHoveredRef = useRef<ImageDragAction | null>(null);
   const downloadsBackRef = useRef<(() => boolean) | null>(null);
   const detectedMediaBackRef = useRef<(() => boolean) | null>(null);
   const tabsRef = useRef<BrowserTab[]>(tabs);
@@ -2104,7 +2120,7 @@ export default function App() {
 
       const copyFallback = () => {
         void copyTextNative(imageUrl).then(() => {
-          showToast('Copied');
+          showToast('Image copied');
         });
       };
 
@@ -2133,6 +2149,91 @@ export default function App() {
       copyFallback();
     },
     [activeTab?.url, showToast]
+  );
+
+  const handleShareDraggedImage = useCallback(
+    (imageUrl: string, referer?: string, title?: string) => {
+      if (!imageUrl) return;
+      if (hasNativeOrvixWebView()) {
+        void shareImageNative(imageUrl, referer, title).then((shared) => {
+          if (!shared) {
+            void shareUrlNative(imageUrl, title || 'Shared Image');
+          }
+        });
+        return;
+      }
+      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+        void fetch(imageUrl)
+          .then((res) => (res.ok ? res.blob() : Promise.reject()))
+          .then((blob) => {
+            if (!blob.type.startsWith('image/')) return Promise.reject();
+            const ext = blob.type.split('/')[1]?.split(';')[0] || 'png';
+            const file = new File([blob], `orvix-image.${ext}`, { type: blob.type });
+            if (navigator.canShare && !navigator.canShare({ files: [file] })) {
+              return Promise.reject();
+            }
+            return navigator.share({
+              files: [file],
+              title: title || 'Shared Image',
+            });
+          })
+          .then(() => {
+            showToast('Shared');
+          })
+          .catch(() => {
+            void shareUrlNative(imageUrl, title || 'Shared Image').then((result) => {
+              if (result === 'copied') showToast('Link copied');
+              else if (result === 'shared') showToast('Shared');
+            });
+          });
+        return;
+      }
+      void shareUrlNative(imageUrl, title || 'Shared Image').then((result) => {
+        if (result === 'copied') showToast('Link copied');
+        else if (result === 'shared') showToast('Shared');
+      });
+    },
+    [showToast]
+  );
+
+  const handlePreviewImageDragStart = useCallback((session: ImageDragSession) => {
+    imageDragSessionRef.current = session;
+    imageDragHoveredRef.current = null;
+    setImageDragSession(session);
+    setImageDragHoveredAction(null);
+  }, []);
+
+  const handlePreviewImageDragMove = useCallback((clientX: number, clientY: number) => {
+    const prev = imageDragSessionRef.current;
+    if (!prev) return;
+    const next: ImageDragSession = { ...prev, clientX, clientY };
+    imageDragSessionRef.current = next;
+    setImageDragSession(next);
+    const hit = computeImageDragHitAction(clientX, clientY, imageDragZoneRefs.current);
+    if (hit !== imageDragHoveredRef.current) {
+      imageDragHoveredRef.current = hit;
+      setImageDragHoveredAction(hit);
+    }
+  }, []);
+
+  const handlePreviewImageDragEnd = useCallback(
+    (commit: boolean) => {
+      const session = imageDragSessionRef.current;
+      const action = commit ? imageDragHoveredRef.current : null;
+      imageDragSessionRef.current = null;
+      imageDragHoveredRef.current = null;
+      setImageDragSession(null);
+      setImageDragHoveredAction(null);
+      if (!session || !action) return;
+      if (action === 'copy') {
+        handleCopyImage(session.imageUrl, session.pageUrl);
+      } else if (action === 'download') {
+        startFileDownload(session.imageUrl, false, { referer: session.pageUrl });
+      } else if (action === 'share') {
+        handleShareDraggedImage(session.imageUrl, session.pageUrl, session.title);
+      }
+    },
+    [handleCopyImage, handleShareDraggedImage, startFileDownload]
   );
 
   const handleOpenDownload = useCallback(
@@ -2712,6 +2813,9 @@ export default function App() {
           }}
           onContextMenuRequest={(payload) => setContextMenu(payload)}
           onScrollBarVisibilityChange={setScrollBarHidden}
+          onImageDragStart={handlePreviewImageDragStart}
+          onImageDragMove={handlePreviewImageDragMove}
+          onImageDragEnd={handlePreviewImageDragEnd}
         />
       )}
 
@@ -2987,6 +3091,15 @@ export default function App() {
                 : (targetUrl) => startFileDownload(targetUrl, false)
             }
             onShareImage={handleShareCustomUrl}
+          />
+        )}
+
+        {imageDragSession && (
+          <ImageDragActionBar
+            session={imageDragSession}
+            hoveredAction={imageDragHoveredAction}
+            topOffsetPx={(scrollBarHidden ? 0 : topBarHeight) + 18}
+            zoneRefs={imageDragZoneRefs}
           />
         )}
 

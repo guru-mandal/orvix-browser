@@ -242,6 +242,11 @@ interface CapacitorWindow extends Window {
           imageUrl: string;
           referer?: string;
         }) => Promise<{ copied?: boolean }>;
+        shareImage?: (options: {
+          imageUrl: string;
+          referer?: string;
+          title?: string;
+        }) => Promise<{ shared?: boolean }>;
         requestMicrophonePermission?: () => Promise<{ granted?: boolean }>;
         startVoiceSearch?: () => Promise<{
           transcript?: string;
@@ -1144,6 +1149,29 @@ export async function copyImageNative(
         referer,
       });
       return Boolean(res?.copied);
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export async function shareImageNative(
+  imageUrl: string,
+  referer?: string,
+  title?: string
+): Promise<boolean> {
+  if (!imageUrl) return false;
+  const win = window as CapacitorWindow;
+  const webViewPlugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (webViewPlugin?.shareImage) {
+    try {
+      const res = await webViewPlugin.shareImage({
+        imageUrl,
+        referer,
+        title,
+      });
+      return Boolean(res?.shared);
     } catch {
       return false;
     }

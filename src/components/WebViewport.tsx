@@ -34,6 +34,7 @@ import {
 } from '../services/adBlockEngine';
 import { UserAgentProfile } from '../types/browser';
 import { ContextMenuPayload } from './ContextMenuModal';
+import { ImageDragSession } from './ImageDragActionBar';
 
 interface WebViewportProps {
   tabId: string;
@@ -66,6 +67,9 @@ interface WebViewportProps {
   onRefresh: () => void;
   onContextMenuRequest?: (payload: ContextMenuPayload) => void;
   onScrollBarVisibilityChange?: (hidden: boolean) => void;
+  onImageDragStart?: (session: ImageDragSession) => void;
+  onImageDragMove?: (clientX: number, clientY: number) => void;
+  onImageDragEnd?: (commit: boolean) => void;
 }
 
 type SwipeSide = 'left' | 'right';
@@ -143,6 +147,9 @@ export const WebViewport: React.FC<WebViewportProps> = ({
   onRefresh,
   onContextMenuRequest,
   onScrollBarVisibilityChange,
+  onImageDragStart,
+  onImageDragMove,
+  onImageDragEnd,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
@@ -708,17 +715,124 @@ export const WebViewport: React.FC<WebViewportProps> = ({
         }
       }
 
-      // Attach web contextmenu & touch-and-hold long-press listeners inside accessible frames
+      const resolveDraggableImage = (
+        target: EventTarget | null,
+        win: Window
+      ): { imageUrl: string; title?: string } | null => {
+        if (!(target instanceof Element)) return null;
+        let cur: Element | null = target;
+        for (let depth = 0; depth < 5 && cur; depth += 1, cur = cur.parentElement) {
+          if (cur.tagName === 'IMG') {
+            const img = cur as HTMLImageElement;
+            const src =
+              img.currentSrc ||
+              img.src ||
+              img.getAttribute('data-src') ||
+              img.getAttribute('src') ||
+              '';
+            const rect = img.getBoundingClientRect();
+            if (src && !/^about:/i.test(src) && rect.width >= 16 && rect.height >= 16) {
+              try {
+                return {
+                  imageUrl: new URL(src, win.location.href).href,
+                  title: (img.alt || img.title || '').trim() || undefined,
+                };
+              } catch {
+                return { imageUrl: src, title: (img.alt || img.title || '').trim() || undefined };
+              }
+            }
+          }
+          if (cur.tagName === 'PICTURE') {
+            const picImg = cur.querySelector('img');
+            if (picImg) {
+              const psrc = picImg.currentSrc || picImg.src || picImg.getAttribute('src') || '';
+              if (psrc) {
+                try {
+                  return {
+                    imageUrl: new URL(psrc, win.location.href).href,
+                    title: (picImg.alt || picImg.title || '').trim() || undefined,
+                  };
+                } catch {
+                  return { imageUrl: psrc, title: (picImg.alt || picImg.title || '').trim() || undefined };
+                }
+              }
+            }
+          }
+          try {
+            const bg = win.getComputedStyle(cur).backgroundImage;
+            if (bg && bg !== 'none' && bg.includes('url(')) {
+              const match = bg.match(/url\(\s*(['"]?)(.*?)\1\s*\)/i);
+              const rawBg = match?.[2];
+              const rect = cur.getBoundingClientRect();
+              if (rawBg && !/^about:/i.test(rawBg) && rect.width >= 24 && rect.height >= 24) {
+                try {
+                  return {
+                    imageUrl: new URL(rawBg, win.location.href).href,
+                    title:
+                      (cur.getAttribute('aria-label') || cur.getAttribute('title') || '').trim() ||
+                      undefined,
+                  };
+                } catch {
+                  return { imageUrl: rawBg };
+                }
+              }
+            }
+          } catch {
+            // Ignore computed style issues
+          }
+        }
+        return null;
+      };
+
+      // Attach web contextmenu, 520ms stationary hold, and 300ms image drag-and-drop listeners inside accessible frames
       const frameDocAny = doc as Document & { __orvixCtxBound?: boolean };
-      if (!frameDocAny.__orvixCtxBound && onContextMenuRequest) {
+      if (!frameDocAny.__orvixCtxBound && (onContextMenuRequest || onImageDragStart)) {
         frameDocAny.__orvixCtxBound = true;
         let holdTimer: number | null = null;
+        let dragArmTimer: number | null = null;
+        let dragArmed = false;
+        let dragActive = false;
+        let activeImage: { imageUrl: string; title?: string } | null = null;
         let startX = 0;
         let startY = 0;
+        let activePointerId: number | null = null;
+
+        const toTopCoords = (cx: number, cy: number) => {
+          const rect = frame.getBoundingClientRect();
+          const scaleX = frame.offsetWidth ? rect.width / frame.offsetWidth : 1;
+          const scaleY = frame.offsetHeight ? rect.height / frame.offsetHeight : 1;
+          return {
+            x: rect.left + cx * scaleX,
+            y: rect.top + cy * scaleY,
+          };
+        };
+
+        const resetDragTimers = (commitDrag: boolean) => {
+          if (holdTimer) {
+            window.clearTimeout(holdTimer);
+            holdTimer = null;
+          }
+          if (dragArmTimer) {
+            window.clearTimeout(dragArmTimer);
+            dragArmTimer = null;
+          }
+          if (dragActive) {
+            onImageDragEnd?.(commitDrag);
+          }
+          dragArmed = false;
+          dragActive = false;
+          activeImage = null;
+          activePointerId = null;
+        };
 
         doc.addEventListener(
           'contextmenu',
           (ev: MouseEvent) => {
+            if (dragArmed || dragActive) {
+              ev.preventDefault();
+              return;
+            }
+            if (!onContextMenuRequest) return;
             const payload = resolveContextTarget(ev.target, frame.contentWindow?.location?.href || url);
             if (payload) {
               ev.preventDefault();
@@ -729,19 +843,47 @@ export const WebViewport: React.FC<WebViewportProps> = ({
         );
 
         doc.addEventListener(
+          'dragstart',
+          (ev: DragEvent) => {
+            if (dragArmed || dragActive) {
+              ev.preventDefault();
+            }
+          },
+          true
+        );
+
+        doc.addEventListener(
           'touchstart',
           (ev: TouchEvent) => {
             if (ev.touches.length !== 1) return;
             const touch = ev.touches[0];
+            const pageUrl = frame.contentWindow?.location?.href || url;
             startX = touch.clientX;
             startY = touch.clientY;
-            const payload = resolveContextTarget(ev.target, frame.contentWindow?.location?.href || url);
-            if (!payload) return;
+            dragArmed = false;
+            dragActive = false;
+            activeImage =
+              onImageDragStart && frame.contentWindow
+                ? resolveDraggableImage(ev.target, frame.contentWindow)
+                : null;
+            if (dragArmTimer) window.clearTimeout(dragArmTimer);
+            if (activeImage && /^(https?:|data:|blob:)/i.test(activeImage.imageUrl)) {
+              dragArmTimer = window.setTimeout(() => {
+                dragArmTimer = null;
+                dragArmed = true;
+              }, 300);
+            }
+
+            const payload = resolveContextTarget(ev.target, pageUrl);
             if (holdTimer) window.clearTimeout(holdTimer);
-            holdTimer = window.setTimeout(() => {
-              holdTimer = null;
-              onContextMenuRequest(payload);
-            }, 520);
+            if (payload && onContextMenuRequest) {
+              holdTimer = window.setTimeout(() => {
+                holdTimer = null;
+                if (!dragActive) {
+                  onContextMenuRequest(payload);
+                }
+              }, 520);
+            }
           },
           { passive: true, capture: true }
         );
@@ -749,27 +891,140 @@ export const WebViewport: React.FC<WebViewportProps> = ({
         doc.addEventListener(
           'touchmove',
           (ev: TouchEvent) => {
-            if (!holdTimer || ev.touches.length !== 1) return;
+            if (ev.touches.length !== 1) return;
             const touch = ev.touches[0];
-            if (
-              Math.abs(touch.clientX - startX) > 12 ||
-              Math.abs(touch.clientY - startY) > 12
-            ) {
+            const dist = Math.hypot(touch.clientX - startX, touch.clientY - startY);
+
+            if (holdTimer && dist > 12) {
               window.clearTimeout(holdTimer);
               holdTimer = null;
             }
+
+            if (dragActive) {
+              if (ev.cancelable) ev.preventDefault();
+              const pt = toTopCoords(touch.clientX, touch.clientY);
+              onImageDragMove?.(pt.x, pt.y);
+              return;
+            }
+
+            if (!dragArmed) {
+              if (dragArmTimer && dist > 10) {
+                window.clearTimeout(dragArmTimer);
+                dragArmTimer = null;
+                activeImage = null;
+              }
+              return;
+            }
+
+            if (dist >= 4 && activeImage && onImageDragStart) {
+              dragActive = true;
+              if (holdTimer) {
+                window.clearTimeout(holdTimer);
+                holdTimer = null;
+              }
+              if (ev.cancelable) ev.preventDefault();
+              const pt = toTopCoords(touch.clientX, touch.clientY);
+              onImageDragStart({
+                imageUrl: activeImage.imageUrl,
+                title: activeImage.title,
+                pageUrl: frame.contentWindow?.location?.href || url,
+                clientX: pt.x,
+                clientY: pt.y,
+              });
+            }
           },
+          { passive: false, capture: true }
+        );
+
+        doc.addEventListener(
+          'touchend',
+          () => resetDragTimers(true),
+          { passive: true, capture: true }
+        );
+        doc.addEventListener(
+          'touchcancel',
+          () => resetDragTimers(false),
           { passive: true, capture: true }
         );
 
-        const clearHold = () => {
-          if (holdTimer) {
-            window.clearTimeout(holdTimer);
-            holdTimer = null;
-          }
-        };
-        doc.addEventListener('touchend', clearHold, { passive: true, capture: true });
-        doc.addEventListener('touchcancel', clearHold, { passive: true, capture: true });
+        // Mouse pointer support for Web Preview desktop testing
+        doc.addEventListener(
+          'pointerdown',
+          (ev: PointerEvent) => {
+            if (ev.pointerType !== 'mouse' || ev.button !== 0 || !onImageDragStart) return;
+            const imgInfo = frame.contentWindow
+              ? resolveDraggableImage(ev.target, frame.contentWindow)
+              : null;
+            if (!imgInfo || !/^(https?:|data:|blob:)/i.test(imgInfo.imageUrl)) return;
+            activePointerId = ev.pointerId;
+            startX = ev.clientX;
+            startY = ev.clientY;
+            activeImage = imgInfo;
+            dragArmed = false;
+            dragActive = false;
+            if (dragArmTimer) window.clearTimeout(dragArmTimer);
+            dragArmTimer = window.setTimeout(() => {
+              dragArmTimer = null;
+              dragArmed = true;
+            }, 300);
+          },
+          true
+        );
+
+        doc.addEventListener(
+          'pointermove',
+          (ev: PointerEvent) => {
+            if (ev.pointerType !== 'mouse' || activePointerId !== ev.pointerId) return;
+            const dist = Math.hypot(ev.clientX - startX, ev.clientY - startY);
+            if (dragActive) {
+              ev.preventDefault();
+              const pt = toTopCoords(ev.clientX, ev.clientY);
+              onImageDragMove?.(pt.x, pt.y);
+              return;
+            }
+            if (!dragArmed) {
+              if (dragArmTimer && dist > 10) {
+                window.clearTimeout(dragArmTimer);
+                dragArmTimer = null;
+                activeImage = null;
+                activePointerId = null;
+              }
+              return;
+            }
+            if (dist >= 4 && activeImage && onImageDragStart) {
+              dragActive = true;
+              ev.preventDefault();
+              const pt = toTopCoords(ev.clientX, ev.clientY);
+              onImageDragStart({
+                imageUrl: activeImage.imageUrl,
+                title: activeImage.title,
+                pageUrl: frame.contentWindow?.location?.href || url,
+                clientX: pt.x,
+                clientY: pt.y,
+              });
+            }
+          },
+          true
+        );
+
+        doc.addEventListener(
+          'pointerup',
+          (ev: PointerEvent) => {
+            if (ev.pointerType === 'mouse' && activePointerId === ev.pointerId) {
+              resetDragTimers(true);
+            }
+          },
+          true
+        );
+        doc.addEventListener(
+          'pointercancel',
+          (ev: PointerEvent) => {
+            if (ev.pointerType === 'mouse' && activePointerId === ev.pointerId) {
+              resetDragTimers(false);
+            }
+          },
+          true
+        );
       }
 
       const frameScrollFlag = doc as Document & { __orvixScrollBound?: boolean };
@@ -828,6 +1083,9 @@ export const WebViewport: React.FC<WebViewportProps> = ({
     isCurrentWhitelisted,
     whitelistedDomains,
     onContextMenuRequest,
+    onImageDragStart,
+    onImageDragMove,
+    onImageDragEnd,
     resolveContextTarget,
     handlePreviewScrollMetrics,
     url,
