@@ -157,7 +157,7 @@ jobs:
               if (!body.includes("android.intent.action.WEB_SEARCH")) {
                 body += webSearchIntentFilter;
               }
-              // Do not register content:// or file:// MIME handlers. Orvix should not appear in Android File Manager's Open with chooser.
+              // Do not register content:// or file:// MIME handlers. Orvix should not appear in Android File Manager chooser.
 
               xml = xml.replace(activityRegex, `${openTag}${body}\n        ${closeTag}`);
             }
