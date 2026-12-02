@@ -580,7 +580,7 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3">
+    <div className="fixed inset-x-0 top-[86px] bottom-0 z-50 flex items-center justify-center p-3">
       {/* Backdrop */}
       <motion.div
         initial={{ opacity: 0 }}
@@ -588,7 +588,7 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
         exit={{ opacity: 0 }}
         transition={{ duration: 0.16 }}
         onClick={onClose}
-        className="absolute inset-0 bg-black/70 backdrop-blur-[2px]"
+        className="absolute inset-0 bg-black/55"
       />
 
       {/* 1DM-Style Dark #121212 Modal */}
@@ -599,7 +599,7 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
         transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
         role="dialog"
         aria-label="File(s) detected!"
-        className="relative z-10 w-full max-w-lg max-h-[86dvh] rounded-2xl bg-[#121212] border border-white/12 text-[#E8EAED] shadow-2xl flex flex-col overflow-hidden"
+        className="relative z-10 w-full max-w-lg max-h-[calc(100dvh-110px)] rounded-2xl bg-[#121212] border border-white/12 text-[#E8EAED] shadow-2xl flex flex-col overflow-hidden"
       >
         {/* Top Bar: Title + Filter toggle */}
         <div className="px-4 pt-4 pb-2 flex items-center justify-between gap-2 shrink-0">
@@ -1038,7 +1038,7 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
       {/* In-App Dark Mini Audio / Video Preview Player Modal */}
       <AnimatePresence>
         {previewItem && (
-          <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
+          <div className="fixed inset-x-0 top-[86px] bottom-0 z-[60] flex items-center justify-center p-4">
             <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
