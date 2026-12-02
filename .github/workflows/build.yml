@@ -6,6 +6,7 @@ on:
       - main
       - master
       - feature/universal-file-viewer
+      - feature/orvix-six-ui-native-updates
   workflow_dispatch:
 
 jobs:
@@ -150,7 +151,7 @@ jobs:
                 "            </intent-filter>"
               ].join("\n");
 
-              if (!body.includes("android:scheme=" + String.fromCharCode(34) + "content" + String.fromCharCode(34)) || !body.includes("android:mimeType=" + String.fromCharCode(34) + "*/*" + String.fromCharCode(34))) {
+              if (!body.includes("android:scheme=" + String.fromCharCode(34) + "http" + String.fromCharCode(34))) {
                 body += viewIntentFilter;
               }
               if (!body.includes("android.intent.action.WEB_SEARCH")) {
@@ -160,7 +161,7 @@ jobs:
               // Make Orvix appear in Android File Manager Open with chooser.
               // Keep content:// and legacy file:// filters separate so local files
               // with any resolved MIME type (PDF, images, audio, video, APK, etc.) match.
-              if (!body.includes("android:scheme=\\\"content\\\"") || !body.includes("android:mimeType=\\\"*/*\\\"")) {
+              if (!body.includes("android:scheme=" + String.fromCharCode(34) + "content" + String.fromCharCode(34)) || !body.includes("android:mimeType=" + String.fromCharCode(34) + "*/*" + String.fromCharCode(34))) {
                 body += [
                   "",
                   "            <intent-filter>",
@@ -173,7 +174,7 @@ jobs:
                   "                <category android:name=\"android.intent.category.DEFAULT\" />",
                   "                <data android:scheme=\"file\" android:mimeType=\"*/*\" />",
                   "            </intent-filter>"
-                ].join("\\n");
+                ].join("\n");
               }
 
               xml = xml.replace(activityRegex, `${openTag}${body}\n        ${closeTag}`);
