@@ -54,10 +54,13 @@ jobs:
             const fs = require("fs");
             const gradlePath = "android/app/build.gradle";
             let gradle = fs.readFileSync(gradlePath, "utf8");
-            const dependency = "implementation \"androidx.media3:media3-transformer:1.5.1\"";
+            const dependencies = [
+              "implementation \"androidx.media3:media3-transformer:1.5.1\"",
+              "implementation \"androidx.media3:media3-exoplayer-dash:1.5.1\""
+            ];
             if (!gradle.includes("androidx.media3:media3-transformer")) {
               if (!/dependencies\s*\{/.test(gradle)) throw new Error("Android dependencies block not found");
-              gradle = gradle.replace(/dependencies\s*\{/, match => match + "\n    " + dependency);
+              gradle = gradle.replace(/dependencies\s*\{/, match => match + "\n    " + dependencies.join("\n    "));
               fs.writeFileSync(gradlePath, gradle, "utf8");
             }
           '
