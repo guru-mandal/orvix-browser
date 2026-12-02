@@ -59,6 +59,7 @@ import {
   openExternalAppIntent,
   openNativeDownloadedFile,
   installNativeApkFromDataUrl,
+  openNativeFileFromDataUrl,
   readNativeDownloadedFileForViewer,
   pauseNativeDownload,
   registerAppLifecycleCleanup,
@@ -3118,10 +3119,18 @@ export default function App() {
                   if (!opened) showToast('Unable to start APK installer');
                 });
               } else if (fileViewerSource.dataUrl) {
-                const anchor = document.createElement('a');
-                anchor.href = fileViewerSource.dataUrl;
-                anchor.download = fileViewerSource.name;
-                anchor.click();
+                void openNativeFileFromDataUrl(
+                  fileViewerSource.dataUrl,
+                  fileViewerSource.name,
+                  fileViewerSource.mimeType || 'application/octet-stream'
+                ).then((opened) => {
+                  if (!opened) {
+                    const anchor = document.createElement('a');
+                    anchor.href = fileViewerSource.dataUrl!;
+                    anchor.download = fileViewerSource.name;
+                    anchor.click();
+                  }
+                });
               } else if (fileViewerSource.url) {
                 void openExternalAppIntent(fileViewerSource.url);
               }
