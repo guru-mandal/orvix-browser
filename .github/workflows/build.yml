@@ -84,7 +84,7 @@ jobs:
             if (/android:hardwareAccelerated=/.test(xml)) {
               xml = xml.replace(/android:hardwareAccelerated="[^"]*"/, 'android:hardwareAccelerated="true"');
             } else {
-              xml = xml.replace("<application", '<application\n        android:hardwareAccelerated="true"');
+              xml = xml.replace("<application", "<application\\n        android:hardwareAccelerated=\\"true\\"");
             }
 
             // Ensure android:usesCleartextTraffic="true" on <application>
@@ -144,7 +144,7 @@ jobs:
               if (/android:hardwareAccelerated=/.test(openTag)) {
                 openTag = openTag.replace(/android:hardwareAccelerated="[^"]*"/, 'android:hardwareAccelerated="true"');
               } else {
-                openTag = openTag.replace(/>$/, '\n            android:hardwareAccelerated="true">');
+                openTag = openTag.replace(/>$/, "\\n            android:hardwareAccelerated=\\"true\\">");
               }
 
               if (
