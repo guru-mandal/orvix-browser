@@ -473,6 +473,20 @@ iframe[src*="/pagead/"],
 .ytp-ad-overlay-container,
 .ytp-ad-text-overlay,
 .ytp-ad-player-overlay-layout,
+.ytp-ad-player-overlay,
+.ytp-ad-preview-container,
+.ytp-ad-skip-button-slot,
+.ytp-ad-message-container,
+.ytp-ad-overlay-slot,
+.ytp-ad-overlay-image,
+.ytp-ad-overlay-close-button,
+#player-ads,
+#masthead-ad,
+ytd-display-ad-renderer,
+ytd-promoted-sparkles-web-renderer,
+ytd-in-feed-ad-layout-renderer,
+ytd-ad-slot-renderer,
+ytd-banner-promo-renderer,
 .video-ads,
 .ima-ad-container,
 .vjs-ad-overlay,
@@ -1168,7 +1182,10 @@ export function buildShieldInjectionScript(
   var SKIP_SELECTORS = [
     '.ytp-ad-skip-button',
     '.ytp-ad-skip-button-modern',
+    '.ytp-ad-skip-button-slot button',
     '.ytp-skip-ad-button',
+    '.ytp-ad-skip-button-container button',
+    'button.ytp-ad-skip-button-modern',
     '.vjs-skip-button',
     '.jw-skip',
     '.ima-skip-button',
@@ -1189,7 +1206,11 @@ export function buildShieldInjectionScript(
       }
 
       var isPlayerInAd = Boolean(
-        document.querySelector('.ad-showing, .ad-interrupting, .vjs-ad-playing, .jw-flag-ads, .ima-ad-container')
+        document.querySelector(
+          '#movie_player.ad-showing, .html5-video-player.ad-showing, .ad-interrupting, ' +
+          '.vjs-ad-playing, .jw-flag-ads, .ima-ad-container, ' +
+          '.ytp-ad-player-overlay, .ytp-ad-preview-container, .ytp-ad-text-overlay'
+        )
       );
       var videos = document.querySelectorAll('video');
       for (var j = 0; j < videos.length; j++) {
