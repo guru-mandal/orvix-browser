@@ -1,6 +1,6 @@
 {
   "appId": "com.mandal.orvix",
-  "appName": "Orvix V1.05.05",
+  "appName": "Orvix",
   "webDir": "dist",
   "server": {
     "androidScheme": "https",
