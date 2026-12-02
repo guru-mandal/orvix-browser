@@ -68,7 +68,7 @@ export const DownloadPromptDialog: React.FC<DownloadPromptDialogProps> = ({
               <p className="text-[11px] font-medium text-[#9AA0A6] mb-1">Save location</p>
               <p className="text-xs truncate">{savePath}</p>
             </div>
-            <button type="button" onClick={onOpenSettings} className="text-xs font-semibold text-teal-300 px-2 py-1.5 rounded-lg hover:bg-teal-400/10">Change</button>
+            <button type="button" onClick={onOpenSettings} className="text-xs font-semibold text-teal-300 px-2 py-1.5 rounded-lg hover:bg-teal-400/10">Manage</button>
           </div>
 
           <button type="button" onClick={() => setAdvancedOpen(v => !v)} className="w-full flex items-center justify-between text-sm font-medium py-1">
