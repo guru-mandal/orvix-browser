@@ -58,6 +58,7 @@ interface BrowserMenuProps {
   onReopenClosedTab: () => void;
   onNewTab: (incognito: boolean) => void;
   onOpenAddToHomeScreen: () => void;
+  onAddShortcut: () => void;
   onToggleDesktopSite: () => void;
   onToggleAdBlock: () => void;
   onToggleWhitelistCurrentSite: () => void;
@@ -92,6 +93,7 @@ export const BrowserMenu: React.FC<BrowserMenuProps> = ({
   onReopenClosedTab,
   onNewTab,
   onOpenAddToHomeScreen,
+  onAddShortcut,
   onToggleDesktopSite,
   onToggleAdBlock,
   onToggleWhitelistCurrentSite,
@@ -331,6 +333,15 @@ export const BrowserMenu: React.FC<BrowserMenuProps> = ({
               }}
             />
           )}
+          <MenuActionRow
+            icon={<PlusSquare className="w-[18px] h-[18px]" />}
+            label="Add to Shortcut"
+            disabled={!isSafeHttpUrl(currentUrl)}
+            onClick={() => {
+              onAddShortcut();
+              onClose();
+            }}
+          />
           <MenuActionRow
             icon={
               canInstallPwa ? (
