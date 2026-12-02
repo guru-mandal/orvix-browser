@@ -1094,6 +1094,7 @@ public class OrvixWebViewPlugin extends Plugin {
         ViewGroup.MarginLayoutParams lp = new ViewGroup.MarginLayoutParams(1, 1);
         parent.addView(hostContainer, lp);
         applyBoundsOnUiThread(lastX, lastY, lastWidth, lastHeight);
+        ensureLoadingOverlayOnUiThread();
     }
 
     private void updateVideoFabVisibilityOnUiThread() {
