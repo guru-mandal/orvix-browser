@@ -165,14 +165,16 @@ public class OrvixWebViewPlugin extends Plugin {
     private static final String YOUTUBE_AD_CLEANER_JS =
         "(function(){if(window.__ORVIX_YT_CLEANER__)return;window.__ORVIX_YT_CLEANER__=true;" +
         "var host=(location.hostname||'').toLowerCase();if(host!=='youtube.com'&&!host.endsWith('.youtube.com'))return;" +
-        "var css='ytd-ad-slot-renderer,ytm-promoted-sparkles-web-renderer,#player-ads,.video-ads,.ytp-ad-module,#masthead-ad,ytd-display-ad-renderer,ytd-promoted-sparkles-text-search-renderer{display:none!important;visibility:hidden!important;pointer-events:none!important;}';" +
-        "function clean(){try{if(!document.getElementById('orvix-yt-ad-css')){var s=document.createElement('style');s.id='orvix-yt-ad-css';s.textContent=css;(document.head||document.documentElement).appendChild(s);}" +
-        "var p=document.querySelector('#movie_player');if(p&&(p.classList.contains('ad-showing')||p.classList.contains('ad-interrupting'))){var v=p.querySelector('video');if(v){v.muted=true;v.volume=0;try{if(Number.isFinite(v.duration)&&v.duration>0&&v.currentTime<v.duration-0.15)v.currentTime=Math.max(0,v.duration-0.1);}catch(e){}}}" +
-        "var b=document.querySelector('.ytp-ad-skip-button,.ytp-skip-ad-button,.ytp-ad-skip-button-modern');if(b&&!b.disabled)b.click();" +
+        "var css='ytd-ad-slot-renderer,ytm-promoted-sparkles-web-renderer,ytm-companion-slot-renderer,#player-ads,#masthead-ad,.video-ads,.ytp-ad-module,ytd-display-ad-renderer,ytd-promoted-sparkles-text-search-renderer{display:none!important;visibility:hidden!important;pointer-events:none!important;}';" +
+        "function addCss(){if(!document.getElementById('orvix-yt-ad-css')){var s=document.createElement('style');s.id='orvix-yt-ad-css';s.textContent=css;(document.head||document.documentElement).appendChild(s);}}" +
+        "function skip(){try{var p=document.querySelector('#movie_player');if(!p||(!p.classList.contains('ad-showing')&&!p.classList.contains('ad-interrupting')))return;" +
+        "var v=p.querySelector('video');if(v){v.muted=true;v.volume=0;try{if(Number.isFinite(v.duration)&&v.duration>0&&v.currentTime<v.duration-0.1)v.currentTime=Math.max(0,v.duration-0.05);}catch(e){}}" +
+        "var b=p.querySelector('.ytp-ad-skip-button,.ytp-skip-ad-button,.ytp-ad-skip-button-modern');if(b&&!b.disabled)b.click();" +
         "}catch(e){}}" +
-        "var pending=false;function schedule(){if(pending)return;pending=true;setTimeout(function(){pending=false;clean();},500);}" +
-        "if(window.MutationObserver&&document.documentElement){var mo=new MutationObserver(schedule);mo.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['class']});}" +
-        "clean();setInterval(clean,500);})();";
+        "function clean(){addCss();skip();}" +
+        "if(window.MutationObserver&&document.documentElement){var mo=new MutationObserver(clean);mo.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['class']});}" +
+        "document.addEventListener('playing',skip,true);document.addEventListener('timeupdate',skip,true);document.addEventListener('loadeddata',skip,true);" +
+        "clean();})();";
 
     /**
      * YouTube player-data filter, installed at document-start where WebView supports it.
@@ -186,27 +188,15 @@ public class OrvixWebViewPlugin extends Plugin {
         + "if(window.__ORVIX_YT_PLAYER_FILTER__)return;"
         + "var h=(location.hostname||'').toLowerCase();if(h!=='youtube.com'&&!h.endsWith('.youtube.com'))return;"
         + "window.__ORVIX_YT_PLAYER_FILTER__=true;"
-        + "var keys={adPlacements:1,playerAds:1,adSlots:1,adBreakHeartbeatParams:1};"
-        + "function strip(v,depth){if(!v||typeof v!=='object'||depth>40)return v;"
-        + "if(Array.isArray(v)){for(var i=0;i<v.length;i++)strip(v[i],depth+1);return v;}"
-        + "Object.keys(v).forEach(function(k){if(keys[k]){try{delete v[k];}catch(e){v[k]=undefined;}}else strip(v[k],depth+1);});return v;}"
+        + "var keys={adPlacements:1,adSlots:1,playerAds:1,adBreakHeartbeatParams:1};"
+        + "function strip(v,d){if(!v||typeof v!=='object'||d>48)return v;if(Array.isArray(v)){for(var i=0;i<v.length;i++)strip(v[i],d+1);return v;}Object.keys(v).forEach(function(k){if(keys[k]){try{delete v[k];}catch(e){v[k]=undefined;}}else strip(v[k],d+1);});return v;}"
         + "function cleanText(t){try{return JSON.stringify(strip(JSON.parse(t),0));}catch(e){return t;}}"
-        + "function isPlayer(u){return /\\/youtubei\\/v1\\/player(?:[?/#]|$)/i.test(String(u||''));}"
-        + "if(window.fetch){var nativeFetch=window.fetch;window.fetch=function(input,init){var u=typeof input==='string'?input:(input&&input.url)||'';"
-        + "return nativeFetch.apply(this,arguments).then(function(res){if(!isPlayer(u))return res;"
-        + "var ct='';try{ct=res.headers.get('content-type')||'';}catch(e){}if(ct.indexOf('json')<0)return res;"
-        + "return res.clone().text().then(function(body){var cleaned=cleanText(body);if(cleaned===body)return res;"
-        + "var headers=new Headers(res.headers);return new Response(cleaned,{status:res.status,statusText:res.statusText,headers:headers});}).catch(function(){return res;});});};}"
-        + "if(window.XMLHttpRequest){var xo=XMLHttpRequest.prototype.open,xs=XMLHttpRequest.prototype.send;"
-        + "XMLHttpRequest.prototype.open=function(m,u){this.__orvixPlayerUrl=String(u||'');return xo.apply(this,arguments);};"
-        + "XMLHttpRequest.prototype.send=function(){var x=this;if(isPlayer(x.__orvixPlayerUrl)){x.addEventListener('load',function(){try{"
-        + "if(x.responseType===''||x.responseType==='text'){var raw=x.responseText,cleaned=cleanText(raw);if(cleaned!==raw)Object.defineProperty(x,'responseText',{configurable:true,get:function(){return cleaned;}});}"
-        + "else if(x.responseType==='json'){var obj=x.response,changed=strip(obj,0);Object.defineProperty(x,'response',{configurable:true,get:function(){return changed;}});}"
-        + "}catch(e){}},{once:true});}return xs.apply(this,arguments);};}"
-        + "function patchInitial(){try{if(window.ytInitialPlayerResponse)strip(window.ytInitialPlayerResponse,0);"
-        + "if(window.ytplayer&&window.ytplayer.config&&window.ytplayer.config.args&&window.ytplayer.config.args.player_response){"
-        + "var p=window.ytplayer.config.args.player_response;if(typeof p==='string')window.ytplayer.config.args.player_response=cleanText(p);else strip(p,0);}}catch(e){}}"
-        + "patchInitial();if(window.MutationObserver&&document.documentElement){var mo=new MutationObserver(patchInitial);mo.observe(document.documentElement,{childList:true,subtree:true});}"
+        + "function isTarget(u){return /\\/youtubei\\/v1\\/(?:player|next)(?:[?/#]|$)/i.test(String(u||''));}"
+        + "if(window.fetch){var nf=window.fetch;window.fetch=function(input,init){var u=typeof input==='string'?input:(input&&input.url)||'';var p=nf.apply(this,arguments);if(!isTarget(u))return p;return p.then(function(res){var ct='';try{ct=res.headers.get('content-type')||'';}catch(e){}if(ct.indexOf('json')<0)return res;return res.clone().text().then(function(body){var out=cleanText(body);if(out===body)return res;var headers=new Headers(res.headers);return new Response(out,{status:res.status,statusText:res.statusText,headers:headers});}).catch(function(){return res;});});};}"
+        + "if(window.XMLHttpRequest){var xo=XMLHttpRequest.prototype.open,xs=XMLHttpRequest.prototype.send;XMLHttpRequest.prototype.open=function(m,u){this.__orvixYTUrl=String(u||'');return xo.apply(this,arguments);};XMLHttpRequest.prototype.send=function(){var x=this;if(isTarget(x.__orvixYTUrl)){x.addEventListener('load',function(){try{if(x.responseType===''||x.responseType==='text'){var raw=x.responseText,out=cleanText(raw);if(out!==raw)Object.defineProperty(x,'responseText',{configurable:true,get:function(){return out;}});}else if(x.responseType==='json'){var obj=strip(x.response,0);Object.defineProperty(x,'response',{configurable:true,get:function(){return obj;}});}}catch(e){}},{once:true});}return xs.apply(this,arguments);};}"
+        + "function patchInitial(){try{if(window.ytInitialPlayerResponse)strip(window.ytInitialPlayerResponse,0);if(window.ytInitialData)strip(window.ytInitialData,0);if(window.ytplayer&&window.ytplayer.config&&window.ytplayer.config.args&&window.ytplayer.config.args.player_response){var p=window.ytplayer.config.args.player_response;if(typeof p==='string')window.ytplayer.config.args.player_response=cleanText(p);else strip(p,0);}}catch(e){}}"
+        + "patchInitial();var tries=0;var timer=setInterval(function(){patchInitial();if(++tries>40)clearInterval(timer);},50);"
+        + "if(window.MutationObserver&&document.documentElement){var mo=new MutationObserver(patchInitial);mo.observe(document.documentElement,{childList:true,subtree:true});}"
         + "})();";
 
     // Baseline cross-site ad delivery domains. The live filter engine can add more
@@ -1442,6 +1432,10 @@ public class OrvixWebViewPlugin extends Plugin {
                 tabShimmerInjected.put(tabId, false);
                 view.setBackgroundColor(Color.parseColor("#0F0F0F"));
                 injectViewportMeta(view, Boolean.TRUE.equals(tabDesktopModes.get(tabId)));
+                if (adBlockEnabled && isYouTubeHost(Uri.parse(url).getHost())) {
+                    view.evaluateJavascript(YOUTUBE_PLAYER_FILTER_DOCUMENT_START_JS, null);
+                    view.evaluateJavascript(YOUTUBE_AD_CLEANER_JS, null);
+                }
                 resetTabScrollHideState(tabId, true);
                 tabNavigationSeq.put(tabId, tabNavigationSeq.getOrDefault(tabId, 0) + 1);
                 String prevUrl = tabCurrentUrls.get(tabId);
@@ -1519,6 +1513,13 @@ public class OrvixWebViewPlugin extends Plugin {
         });
 
         webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public Bitmap getDefaultVideoPoster() {
+                Bitmap transparent = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
+                transparent.eraseColor(Color.TRANSPARENT);
+                return transparent;
+            }
+
             @Override
             public void onProgressChanged(WebView view, int newProgress) {
                 super.onProgressChanged(view, newProgress);
@@ -4513,10 +4514,7 @@ public class OrvixWebViewPlugin extends Plugin {
             if (h.equals("doubleclick.net") || h.endsWith(".doubleclick.net") ||
                 h.equals("googlesyndication.com") || h.endsWith(".googlesyndication.com") ||
                 h.equals("googleadservices.com") || h.endsWith(".googleadservices.com")) return true;
-            if (h.equals("googlevideo.com") || h.endsWith(".googlevideo.com")) {
-                String query = uri.getEncodedQuery();
-                return query != null && Pattern.compile("(?i)(^|&)(ctier=l|oad=)").matcher(query).find();
-            }
+
             return false;
         } catch (Exception ignored) {
             return false;
