@@ -77,6 +77,7 @@ import {
   syncNativeAdBlock,
   syncNativeCustomHeaders,
   syncNativeForceDarkMode,
+  syncNativeFindInPage,
   syncNativeOverlayState,
   syncNativeSitePermissions,
   syncNativeStreamSniffer,
@@ -103,6 +104,7 @@ import { SettingsAndShieldSheet } from './components/SettingsAndShieldSheet';
 import { AddShortcutModal } from './components/AddShortcutModal';
 import { AddToHomeScreenModal } from './components/AddToHomeScreenModal';
 import { DetectedMediaDialog } from './components/DetectedMediaDialog';
+import { FindInPageModal } from './components/FindInPageModal';
 import {
   ContextMenuModal,
   ContextMenuPayload,
@@ -174,6 +176,7 @@ export default function App() {
   const [clipboardUrl, setClipboardUrl] = useState<string | null>(null);
   const [pinModal, setPinModal] = useState<PinModalState | null>(null);
   const [addToHomeOpen, setAddToHomeOpen] = useState(false);
+  const [findInPageOpen, setFindInPageOpen] = useState(false);
   const [downloadsOverlayOpen, setDownloadsOverlayOpen] = useState(false);
   const [fileViewerSource, setFileViewerSource] = useState<FileViewerSource | null>(null);
   const [detectedMediaByTab, setDetectedMediaByTab] = useState<
@@ -2363,6 +2366,10 @@ export default function App() {
     reader.readAsDataURL(file);
   }, [showToast]);
 
+  const handleFindInPageSearch = useCallback((query: string) => {
+    void syncNativeFindInPage(query);
+  }, []);
+
   const handleCopyUrl = useCallback(() => {
     if (!activeTab?.url) return;
     handleCopyText(activeTab.url, 'Link copied');
@@ -2961,6 +2968,7 @@ export default function App() {
                 showToast('Open a website before adding a shortcut');
               }
             }}
+            onFindInPage={() => setFindInPageOpen(true)}
             onToggleDesktopSite={handleToggleDesktopSite}
             onToggleAdBlock={() => {
               const next = !settings.adBlockEnabled;
@@ -3051,6 +3059,13 @@ export default function App() {
               showToast(`Added ${shortcut.title} to Speed Dial`);
             }}
             onClose={() => setActiveSheet(null)}
+          />
+        )}
+
+        {findInPageOpen && (
+          <FindInPageModal
+            onSearch={handleFindInPageSearch}
+            onClose={() => setFindInPageOpen(false)}
           />
         )}
 
