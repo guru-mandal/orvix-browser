@@ -26,6 +26,7 @@ import { DetectedMediaItem } from '../types/browser';
 import {
   createNativePreviewProxyUrl,
   releaseNativePreviewProxyUrl,
+  mergeNativeDashToMp4,
 } from '../services/capacitorBridge';
 
 type MediaFilter = 'all' | 'audio' | 'video';
@@ -121,6 +122,60 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
   const activeProxyUrlRef = useRef<string | null>(null);
   const [dashTrackSummary, setDashTrackSummary] = useState('');
   const [drmDetected, setDrmDetected] = useState(false);
+  const [widevineAvailable, setWidevineAvailable] = useState<boolean | null>(null);
+  const [isExportingDash, setIsExportingDash] = useState(false);
+  const [dashExportMessage, setDashExportMessage] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+    const checkWidevine = async () => {
+      try {
+        if (!navigator.requestMediaKeySystemAccess) {
+          if (!cancelled) setWidevineAvailable(false);
+          return;
+        }
+        await navigator.requestMediaKeySystemAccess('com.widevine.alpha', [{
+          initDataTypes: ['cenc'],
+          videoCapabilities: [{ contentType: 'video/mp4; codecs="avc1.42E01E"' }],
+          audioCapabilities: [{ contentType: 'audio/mp4; codecs="mp4a.40.2"' }],
+          distinctiveIdentifier: 'optional',
+          persistentState: 'optional',
+          sessionTypes: ['temporary'],
+        }]);
+        if (!cancelled) setWidevineAvailable(true);
+      } catch {
+        if (!cancelled) setWidevineAvailable(false);
+      }
+    };
+    void checkWidevine();
+    return () => { cancelled = true; };
+  }, []);
+
+  const handleExportDashMp4 = async () => {
+    if (!previewItem || previewItem.format !== 'DASH' || drmDetected || isExportingDash) return;
+    setIsExportingDash(true);
+    setDashExportMessage('');
+    const base = (previewItem.filename || previewItem.title || 'orvix-video')
+      .replace(/\\.[a-z0-9]{1,5}$/i, '')
+      .replace(/[^a-z0-9-_]+/gi, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 64) || 'orvix-video';
+    try {
+      const result = await mergeNativeDashToMp4({
+        url: previewItem.url,
+        filename: base + '.mp4',
+      });
+      if (!result) {
+        setDashExportMessage('MP4 export is available in the Android APK build only.');
+      } else if (result.success) {
+        setDashExportMessage('Saved to Downloads/Orvix: ' + (result.filename || base + '.mp4'));
+      } else {
+        setDashExportMessage(result.error || 'Export failed. The MPD may require site headers, unsupported codecs, or DRM.');
+      }
+    } finally {
+      setIsExportingDash(false);
+    }
+  };
 
   const filteredAndSortedItems = useMemo(() => {
     const uniqueItems = Array.from(new Map(items.map((item) => [item.url.replace(/([?&])(range|rn|rbuf|alr|cpn|ump|srfvp)=[^&]*/gi, '$1').replace(/[?&]+$/, ''), item])).values());
@@ -186,6 +241,8 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
     setSelectedHlsLevel(-1);
     setDashTrackSummary('');
     setDrmDetected(false);
+    setDashExportMessage('');
+    setIsExportingDash(false);
     setCurrentTime(0);
     setDuration(0);
     setIsSeeking(false);
@@ -291,6 +348,8 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
     setDuration(0);
     setHlsLevels([]);
     setSelectedHlsLevel(-1);
+    setDrmDetected(false);
+    setDashExportMessage('');
 
     void (async () => {
       // DASH manifests contain relative segment URLs. The native proxy rewrites HLS
@@ -1250,19 +1309,29 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
                 )}
 
                 {previewItem.format === 'DASH' && (
-                  <div className="space-y-1.5">
+                  <div className="space-y-2">
                     <p className="text-[11.5px] text-sky-200 bg-sky-500/10 border border-sky-500/25 rounded-lg p-2.5">
-                      MPEG-DASH playback is enabled. dash.js synchronizes audio and video AdaptationSets declared in the MPD. The source must permit cross-origin requests.
+                      MPEG-DASH playback is enabled. The Android export engine can combine the selected audio and video representations into one MP4 when the manifest is unencrypted and its codecs are supported.
                     </p>
                     {dashTrackSummary && <p className="text-[11px] text-[#9AA0A6]">{dashTrackSummary}</p>}
-                    <p className="text-[11px] text-amber-200/90">
-                      Downloading .mpd saves only the manifest. A merged downloadable MP4 still requires a separate remuxing step.
+                    <p className="text-[11px] text-[#9AA0A6]">
+                      Device Widevine support: {widevineAvailable === null ? 'checking…' : widevineAvailable ? 'available' : 'not available'}. This checks device capability only; it does not bypass a site's DRM license.
                     </p>
+                    <button
+                      type="button"
+                      onClick={() => void handleExportDashMp4()}
+                      disabled={isExportingDash || drmDetected}
+                      className="w-full rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-[12px] font-semibold px-3 py-2.5 flex items-center justify-center gap-2 transition-colors"
+                    >
+                      {isExportingDash ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+                      {isExportingDash ? 'Merging audio + video…' : drmDetected ? 'DRM protected — export unavailable' : 'Export merged MP4'}
+                    </button>
+                    {dashExportMessage && <p className="text-[11px] text-[#C4C7C5] break-words">{dashExportMessage}</p>}
                   </div>
                 )}
                 {drmDetected && (
                   <p className="text-[11.5px] text-amber-200 bg-amber-500/10 border border-amber-500/25 rounded-lg p-2.5">
-                    DRM encryption detected. Playback depends on the website's authorized license and supported device DRM. Orvix does not bypass DRM or expose protected streams for download.
+                    DRM encryption detected. Orvix will use the website's authorized EME/Widevine license flow when the device supports it. Exporting protected streams is disabled; DRM is never bypassed.
                   </p>
                 )}
                 {previewError && (
