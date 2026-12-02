@@ -62,7 +62,9 @@ import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
-import com.getcapacitor.annotation.CapacitorPlugin;\nimport com.getcapacitor.annotation.ActivityCallback;\nimport android.provider.OpenableColumns;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.ActivityCallback;
+import android.provider.OpenableColumns;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -390,7 +392,8 @@ public class OrvixWebViewPlugin extends Plugin {
         "var suffixRe=/\\s*(?:[-–—|•·:]\\s*(?:YouTube|JioSaavn|Listen\\s+on\\s+JioSaavn|Spotify|SoundCloud|Instagram|Facebook|X|Twitter|Gaana|Wynk\\s*Music?|Apple\\s*Music|Amazon\\s*Music|Vimeo|Dailymotion|Twitch|TikTok|Hungama|Watch\\s+Online|Free\\s+Download|Online\\s+Music|Songs?\\s+Download).*|\\s+on\\s+(?:JioSaavn|YouTube|Spotify|SoundCloud|Instagram|Facebook|X|Twitter))$/i;" +
         "function cleanTitle(raw){" +
         "if(!raw)return '';" +
-        "var s=String(raw).replace(/[\\r\\n\\t]+/g,' ').replace(/\\s+/g,' ').trim();" +
+        "var s=String(raw).replace(/[\\r\
+\\t]+/g,' ').replace(/\\s+/g,' ').trim();" +
         "for(var i=0;i<3;i++){var next=s.replace(suffixRe,'').trim();if(next===s)break;s=next;}" +
         "if(/^https?:\\/\\//i.test(s))return '';" +
         "if(/^(home|index|untitled|loading|jiosaavn|youtube|instagram|facebook|spotify|soundcloud|twitter|x)$/i.test(s))return '';" +
@@ -2678,7 +2681,8 @@ public class OrvixWebViewPlugin extends Plugin {
 
     private static String stripSiteSuffixes(String raw) {
         if (raw == null) return "";
-        String s = raw.replaceAll("[\\r\\n\\t]+", " ").replaceAll("\\s+", " ").trim();
+        String s = raw.replaceAll("[\\r\
+\\t]+", " ").replaceAll("\\s+", " ").trim();
         for (int i = 0; i < 3; i++) {
             String next = SITE_SUFFIX_PATTERN.matcher(s).replaceFirst("").trim();
             if (next.equals(s)) break;
