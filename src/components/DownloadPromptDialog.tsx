@@ -6,6 +6,7 @@ interface DownloadPromptDialogProps {
   filename: string;
   url: string;
   settings: BrowserSettings;
+  topOffsetPx?: number;
   onClose: () => void;
   onStart: (filename: string) => void;
   onOpenSettings: () => void;
@@ -15,6 +16,7 @@ export const DownloadPromptDialog: React.FC<DownloadPromptDialogProps> = ({
   filename: initialFilename,
   url,
   settings,
+  topOffsetPx = 92,
   onClose,
   onStart,
   onOpenSettings,
@@ -35,7 +37,7 @@ export const DownloadPromptDialog: React.FC<DownloadPromptDialogProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-[2px] p-0 sm:p-4" role="dialog" aria-modal="true" aria-label="Download file">
+    <div className="fixed inset-x-0 bottom-0 z-[100] flex items-end sm:items-center justify-center bg-black/60 p-0 sm:p-4 overflow-y-auto" style={{ top: topOffsetPx }} role="dialog" aria-modal="true" aria-label="Download file">
       <div className="w-full max-w-md rounded-t-[28px] sm:rounded-[28px] overflow-hidden border border-white/10 bg-[#171B1E] text-[#E8EAED] shadow-2xl">
         <div className="flex items-center justify-between px-5 pt-5 pb-3">
           <div className="flex items-center gap-3 min-w-0">

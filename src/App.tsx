@@ -3167,6 +3167,7 @@ export default function App() {
         {detectedMediaOpen && (
           <DetectedMediaDialog
             items={activeDetectedMedia}
+            topOffsetPx={topBarHeight}
             onClose={() => setDetectedMediaOpen(false)}
             onDownloadItem={handleDownloadDetectedMediaItem}
             onDownloadMultiple={handleDownloadMultipleMedia}
@@ -3287,6 +3288,7 @@ export default function App() {
         {pendingDownloadPrompt && (
           <DownloadPromptDialog
             filename={pendingDownloadPrompt.filename}
+            topOffsetPx={topBarHeight}
             url={pendingDownloadPrompt.url}
             settings={settings}
             onClose={() => setPendingDownloadPrompt(null)}
