@@ -80,6 +80,13 @@ jobs:
             const manifestPath = "android/app/src/main/AndroidManifest.xml";
             let xml = fs.readFileSync(manifestPath, "utf8");
 
+            // Enable GPU compositing for the Activity and its WebView.
+            if (/android:hardwareAccelerated=/.test(xml)) {
+              xml = xml.replace(/android:hardwareAccelerated="[^"]*"/, 'android:hardwareAccelerated="true"');
+            } else {
+              xml = xml.replace(/<application\\b/, '<application\\n        android:hardwareAccelerated="true"');
+            }
+
             // Ensure android:usesCleartextTraffic="true" on <application>
             if (/android:usesCleartextTraffic=/.test(xml)) {
               xml = xml.replace(/android:usesCleartextTraffic="[^"]*"/, "android:usesCleartextTraffic=\"true\"");
@@ -132,6 +139,12 @@ jobs:
                 openTag = openTag.replace(/android:launchMode="[^"]*"/, "android:launchMode=\"singleTask\"");
               } else {
                 openTag = openTag.replace(/>$/, "\n            android:launchMode=\"singleTask\">");
+              }
+
+              if (/android:hardwareAccelerated=/.test(openTag)) {
+                openTag = openTag.replace(/android:hardwareAccelerated="[^"]*"/, 'android:hardwareAccelerated="true"');
+              } else {
+                openTag = openTag.replace(/>$/, '\\n            android:hardwareAccelerated="true">');
               }
 
               if (
