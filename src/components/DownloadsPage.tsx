@@ -41,6 +41,7 @@ interface DownloadsPageProps {
   onResumeDownload: (id: string) => void;
   onCancelDownload: (id: string) => void;
   onOpenDownload: (item: DownloadItem) => void;
+  onSelectLocalFile: (file: File) => void;
   onShareDownload: (item: DownloadItem) => void;
   onCopyLink: (url: string) => void;
   onDeleteDownload: (id: string) => void;
@@ -208,6 +209,7 @@ export const DownloadsPage: React.FC<DownloadsPageProps> = ({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const localFileInputRef = useRef<HTMLInputElement>(null);
 
   // Per-row 3-dot action menu
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
@@ -315,6 +317,25 @@ export const DownloadsPage: React.FC<DownloadsPageProps> = ({
             </h1>
 
             <div className="flex items-center gap-1">
+              <input
+                ref={localFileInputRef}
+                type="file"
+                className="hidden"
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  if (file) onSelectLocalFile(file);
+                  event.currentTarget.value = '';
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => localFileInputRef.current?.click()}
+                aria-label="Open file from phone storage"
+                title="Open file from phone storage"
+                className="w-9 h-9 rounded-full flex items-center justify-center text-slate-600 dark:text-[#BDC1C6] hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
+              >
+                <FolderOpen className="w-[19px] h-[19px]" strokeWidth={1.8} />
+              </button>
               {/* Settings Gear Icon (⚙) */}
               <button
                 type="button"

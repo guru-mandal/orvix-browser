@@ -5410,6 +5410,89 @@ public class OrvixWebViewPlugin extends Plugin {
      * FLAG_GRANT_READ_URI_PERMISSION.
      */
     @PluginMethod
+    public void readDownloadedFileForViewer(PluginCall call) {
+        final String localUriStr = call.getString("localUri", "");
+        final String filename = call.getString("filename", "file");
+        final String providedMime = call.getString("mimeType", "");
+        ioExecutor.execute(() -> {
+            try {
+                Uri uri = resolveDownloadedContentUri(localUriStr, filename);
+                if (uri == null) { call.reject("Downloaded file could not be found"); return; }
+                try (InputStream in = getContext().getContentResolver().openInputStream(uri);
+                     ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+                    if (in == null) { call.reject("Downloaded file could not be read"); return; }
+                    byte[] buffer = new byte[16 * 1024];
+                    int count;
+                    int total = 0;
+                    while ((count = in.read(buffer)) != -1) {
+                        total += count;
+                        if (total > 32 * 1024 * 1024) { call.reject("File exceeds 32 MB preview limit"); return; }
+                        out.write(buffer, 0, count);
+                    }
+                    String mime = providedMime;
+                    if (mime == null || mime.trim().isEmpty()) mime = getContext().getContentResolver().getType(uri);
+                    if (mime == null || mime.trim().isEmpty()) mime = "application/octet-stream";
+                    JSObject result = new JSObject();
+                    result.put("dataUrl", "data:" + mime + ";base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP));
+                    result.put("mimeType", mime);
+                    result.put("size", total);
+                    result.put("filename", filename);
+                    call.resolve(result);
+                }
+            } catch (Exception e) { call.reject("Unable to read downloaded file", e); }
+        });
+    }
+
+    @PluginMethod
+    public void installApkFromBase64(PluginCall call) {
+        final String encoded = call.getString("base64", "");
+        final String filename = sanitizeFilename(call.getString("filename", "selected.apk"));
+        ioExecutor.execute(() -> {
+            try {
+                byte[] bytes = Base64.decode(encoded, Base64.DEFAULT);
+                if (bytes.length == 0 || bytes.length > 128 * 1024 * 1024) { call.reject("APK is empty or too large"); return; }
+                File dir = new File(getContext().getCacheDir(), "orvix_apks");
+                if (!dir.exists()) dir.mkdirs();
+                String safeName = filename.toLowerCase(Locale.ROOT).endsWith(".apk") ? filename : filename + ".apk";
+                File apk = new File(dir, safeName);
+                try (FileOutputStream out = new FileOutputStream(apk)) { out.write(bytes); out.flush(); }
+                if (getActivity() == null) { call.reject("Activity unavailable"); return; }
+                getActivity().runOnUiThread(() -> {
+                    JSObject result = new JSObject();
+                    result.put("opened", MainActivity.installApk(apk));
+                    call.resolve(result);
+                });
+            } catch (Exception e) { call.reject("Unable to prepare APK installer", e); }
+        });
+    }
+
+    @PluginMethod
+    public void openSelectedFileFromBase64(PluginCall call) {
+        final String encoded = call.getString("base64", "");
+        final String filename = sanitizeFilename(call.getString("filename", "selected-file"));
+        final String mimeType = call.getString("mimeType", "application/octet-stream");
+        ioExecutor.execute(() -> {
+            try {
+                byte[] bytes = Base64.decode(encoded, Base64.DEFAULT);
+                if (bytes.length == 0 || bytes.length > 128 * 1024 * 1024) { call.reject("File is empty or too large"); return; }
+                File dir = new File(getContext().getCacheDir(), "orvix_open_files");
+                if (!dir.exists()) dir.mkdirs();
+                File file = new File(dir, filename);
+                try (FileOutputStream out = new FileOutputStream(file)) { out.write(bytes); out.flush(); }
+                Uri uri = FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", file);
+                if (getActivity() == null) { call.reject("Activity unavailable"); return; }
+                getActivity().runOnUiThread(() -> {
+                    boolean opened = launchViewIntent(uri, mimeType);
+                    if (!opened) opened = launchViewIntent(uri, "*/*");
+                    JSObject result = new JSObject();
+                    result.put("opened", opened);
+                    call.resolve(result);
+                });
+            } catch (Exception e) { call.reject("Unable to open selected file", e); }
+        });
+    }
+
+    @PluginMethod
     public void openDownloadedFile(PluginCall call) {
         final String localUriStr = call.getString("localUri", "");
         final String filename = call.getString("filename", "");
