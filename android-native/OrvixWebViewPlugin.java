@@ -39,6 +39,9 @@ import android.view.ViewGroup;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
+import androidx.core.content.pm.ShortcutInfoCompat;
+import androidx.core.content.pm.ShortcutManagerCompat;
+import androidx.core.graphics.drawable.IconCompat;
 import android.webkit.CookieManager;
 import android.webkit.DownloadListener;
 import android.webkit.JavascriptInterface;
@@ -5489,6 +5492,83 @@ public class OrvixWebViewPlugin extends Plugin {
                     call.resolve(result);
                 });
             } catch (Exception e) { call.reject("Unable to open selected file", e); }
+        });
+    }
+
+    @PluginMethod
+    public void pinHomeScreenShortcut(PluginCall call) {
+        final String title = call.getString("title", "Website");
+        final String targetUrl = call.getString("url", "");
+        final String faviconUrl = call.getString("faviconUrl", "");
+        if (targetUrl == null || !targetUrl.matches("(?i)^https?://.+")) {
+            JSObject invalid = new JSObject();
+            invalid.put("pinned", false);
+            invalid.put("supported", false);
+            call.resolve(invalid);
+            return;
+        }
+
+        ioExecutor.execute(() -> {
+            try {
+                android.content.Context context = getContext();
+                if (context == null || !ShortcutManagerCompat.isRequestPinShortcutSupported(context)) {
+                    JSObject unsupported = new JSObject();
+                    unsupported.put("pinned", false);
+                    unsupported.put("supported", false);
+                    call.resolve(unsupported);
+                    return;
+                }
+
+                IconCompat shortcutIcon = IconCompat.createWithResource(
+                    context,
+                    context.getApplicationInfo().icon
+                );
+                if (faviconUrl != null && !faviconUrl.trim().isEmpty()) {
+                    try {
+                        byte[] imageBytes = fetchImageBytes(faviconUrl.trim(), targetUrl);
+                        if (imageBytes != null && imageBytes.length > 0) {
+                            Bitmap bitmap = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.length);
+                            if (bitmap != null) {
+                                shortcutIcon = IconCompat.createWithBitmap(bitmap);
+                            }
+                        }
+                    } catch (Exception ignored) {
+                        // Keep Orvix app icon when the website favicon is unavailable.
+                    }
+                }
+
+                String safeTitle = title == null || title.trim().isEmpty() ? "Website" : title.trim();
+                String shortcutId = "orvix-site-" + Integer.toHexString(targetUrl.hashCode());
+                Intent launchIntent = new Intent(
+                    Intent.ACTION_VIEW,
+                    Uri.parse(targetUrl),
+                    context,
+                    MainActivity.class
+                );
+                launchIntent.setFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK |
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP |
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+                );
+
+                ShortcutInfoCompat shortcut = new ShortcutInfoCompat.Builder(context, shortcutId)
+                    .setShortLabel(safeTitle.length() > 25 ? safeTitle.substring(0, 25) : safeTitle)
+                    .setLongLabel(safeTitle)
+                    .setIcon(shortcutIcon)
+                    .setIntent(launchIntent)
+                    .build();
+
+                boolean pinned = ShortcutManagerCompat.requestPinShortcut(context, shortcut, null);
+                JSObject result = new JSObject();
+                result.put("pinned", pinned);
+                result.put("supported", true);
+                call.resolve(result);
+            } catch (Exception e) {
+                JSObject result = new JSObject();
+                result.put("pinned", false);
+                result.put("supported", false);
+                call.resolve(result);
+            }
         });
     }
 
