@@ -147,17 +147,13 @@ public class OrvixWebViewPlugin extends Plugin {
     private static final String BLOB_DOWNLOAD_HELPER_JS =
         "(function(){" +
         "if(window.__ORVIX_DL_BRIDGE__)return;window.__ORVIX_DL_BRIDGE__=true;" +
-        "document.addEventListener('click',function(e){" +
-        "var a=e.target&&e.target.closest?e.target.closest('a[href]'):null;if(!a)return;" +
-        "var href=a.href||a.getAttribute('href')||'';var lower=href.toLowerCase();" +
-        "var path=lower.split('?')[0].split('#')[0];" +
-        "var ext=['.apk','.zip','.rar','.7z','.pdf','.mp3','.m4a','.aac','.wav','.mp4','.m4v','.mov','.mkv','.webm','.avi','.jpg','.jpeg','.png','.gif','.webp','.doc','.docx','.xls','.xlsx','.ppt','.pptx'];" +
-        "var directFile=ext.some(function(x){return path.endsWith(x);});" +
-        "var isBlobData=lower.indexOf('blob:')===0||lower.indexOf('data:')===0;" +
-        "if(!(isBlobData||a.hasAttribute('download')||directFile))return;" +
-        "var bridge=window.OrvixDownloadBridge;if(!bridge||typeof bridge.requestDownload!=='function')return;" +
-        "bridge.requestDownload(href,a.getAttribute('download')||'',a.getAttribute('type')||'');" +
-        "e.preventDefault();" +
+        "var ext=['.apk','.xapk','.apks','.zip','.rar','.7z','.pdf','.mp3','.m4a','.aac','.wav','.mp4','.m4v','.mov','.mkv','.webm','.avi','.jpg','.jpeg','.png','.gif','.webp','.doc','.docx','.xls','.xlsx','.ppt','.pptx','.tar','.gz','.iso'];" +
+        "function direct(u){var p=String(u||'').toLowerCase().split('?')[0].split('#')[0];return ext.some(function(x){return p.endsWith(x);});}" +
+        "function bridge(){return window.OrvixDownloadBridge;}" +
+        "var origOpen=window.open;window.open=function(url){var u=String(url||'');var b=bridge();if(b&&u){var low=u.toLowerCase();if(low.indexOf('blob:')===0||low.indexOf('data:')===0){b.requestDownload(u,'','');return null;}if(direct(u)&&typeof b.startDownload==='function'){b.startDownload(u,'','');return null;}}return origOpen.apply(this,arguments);};" +
+        "document.addEventListener('click',function(e){var a=e.target&&e.target.closest?e.target.closest('a[href]'):null;if(!a)return;var href=a.href||a.getAttribute('href')||'';var low=href.toLowerCase();var b=bridge();if(!b)return;" +
+        "if(low.indexOf('blob:')===0||low.indexOf('data:')===0){if(typeof b.requestDownload==='function'){b.requestDownload(href,a.getAttribute('download')||'',a.getAttribute('type')||'');e.preventDefault();}return;}" +
+        "if(direct(href)&&typeof b.startDownload==='function'){b.startDownload(href,a.getAttribute('download')||'',a.getAttribute('type')||'');e.preventDefault();}" +
         "},true);" +
         "})();";
     private static final byte[] EMPTY_GIF_BYTES = new byte[] {
@@ -756,22 +752,15 @@ public class OrvixWebViewPlugin extends Plugin {
     private static final String DYNAMIC_LAYOUT_SHIMMER_JS =
         "(function(){try{" +
         "if(!/^https?:\\/\\//i.test(location.href||''))return;" +
-        "if(window.__ORVIX_DYNAMIC_LAYOUT_SHIMMER__)return;window.__ORVIX_DYNAMIC_LAYOUT_SHIMMER__=true;" +
-        "var css='@keyframes orvixDynamicShimmer{0%{background-position:-200% 0}100%{background-position:200% 0}}.orvix-dynamic-shimmer{background-image:linear-gradient(90deg,rgba(255,255,255,0.03) 25%,rgba(255,255,255,0.09) 50%,rgba(255,255,255,0.03) 75%)!important;background-size:200% 100%!important;animation:orvixDynamicShimmer 1.2s linear infinite!important;}';" +
-        "var st=document.createElement('style');st.id='orvix-dynamic-shimmer-css';st.textContent=css;(document.head||document.documentElement).appendChild(st);" +
-        "var done=false,observer=null,timer=null;var cls='orvix-dynamic-shimmer';" +
-        "function remove(el){if(el&&el.classList)el.classList.remove(cls);}" +
-        "function mediaPending(el){if(el.__orvixShimmerLoaded)return false;var tag=el.tagName;if(tag==='IMG')return !el.complete;if(tag==='VIDEO')return el.readyState<2;if(tag==='IFRAME')return !el.__orvixShimmerLoaded;return false;}" +
-        "function clearIfReady(el){if(!el||!el.classList)return;if(!mediaPending(el))remove(el);var p=el.parentElement;while(p&&p!==document.body){if(p.classList.contains(cls)&&!hasPendingMedia(p))remove(p);p=p.parentElement;}}" +
-        "function watchMedia(el){if(!el||done)return;var tag=el.tagName;if(tag==='IMG'&&el.complete){remove(el);return;}if(tag==='VIDEO'&&el.readyState>=2){remove(el);return;}if(tag==='IFRAME'&&el.__orvixShimmerLoaded){remove(el);return;}if(el.__orvixShimmerWatching){if(!el.classList.contains(cls))el.classList.add(cls);return;}el.__orvixShimmerWatching=true;el.classList.add(cls);" +
-        "var finish=function(){el.__orvixShimmerLoaded=true;el.__orvixShimmerWatching=false;remove(el);clearIfReady(el);};" +
-        "el.addEventListener(tag==='VIDEO'?'loadeddata':'load',finish,{once:true});el.addEventListener('error',finish,{once:true});}" +
-        "function hasPendingMedia(el){var list=el.querySelectorAll('img,video,iframe');for(var i=0;i<list.length;i++){if(mediaPending(list[i]))return true;}return false;}" +
-        "function watchContainer(el){if(!el||done||el===document.body||el===document.documentElement)return;var r=el.getBoundingClientRect();if(r.width<48||r.height<30)return;var tag=el.tagName;var text=(el.textContent||'').replace(/\\s+/g,'').trim();var interactive=el.querySelector('a,button,input,select,textarea,svg,canvas');var empty=!text&&!interactive;var classish=/(card|thumb)/i.test(String(el.className||'')+' '+String(el.id||''));var pending=hasPendingMedia(el);var structural=tag==='ARTICLE'||tag==='HEADER'||tag==='NAV';var blankBlock=empty&&(tag==='DIV'||tag==='SECTION'||tag==='FIGURE'||tag==='LI'||structural);if(pending||(classish&&(empty||pending))||blankBlock){if(!el.classList.contains(cls))el.classList.add(cls);}}" +
-        "function scan(){if(done)return;var imgs=document.querySelectorAll('img');for(var i=0;i<imgs.length;i++)watchMedia(imgs[i]);var media=document.querySelectorAll('video,iframe');for(var j=0;j<media.length;j++)watchMedia(media[j]);var blocks=document.querySelectorAll('[class*=card],[class*=thumb],article,header,nav,div,section,figure,li');for(var k=0;k<blocks.length;k++)watchContainer(blocks[k]);}" +
-        "var queued=false;function schedule(){if(done||queued)return;queued=true;setTimeout(function(){queued=false;scan();},75);}" +
-        "function finish(){if(done)return;done=true;if(timer)clearTimeout(timer);if(observer)observer.disconnect();var all=document.querySelectorAll('.'+cls);for(var i=0;i<all.length;i++)remove(all[i]);}" +
-        "function start(){if(done)return;scan();if(window.MutationObserver){observer=new MutationObserver(function(records){for(var ri=0;ri<records.length;ri++){var rec=records[ri],target=rec.target;if(rec.type==='attributes'&&rec.attributeName==='src'){if(target.tagName==='IMG'||target.tagName==='VIDEO'||target.tagName==='IFRAME'){target.__orvixShimmerLoaded=false;target.__orvixShimmerWatching=false;}else if(target.tagName==='SOURCE'&&target.parentElement){target.parentElement.__orvixShimmerLoaded=false;target.parentElement.__orvixShimmerWatching=false;}}schedule();});observer.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src','class','style']});}window.addEventListener('load',finish,{once:true});timer=setTimeout(finish,3500);if(document.readyState==='complete')setTimeout(finish,0);}" +
+        "if(window.__ORVIX_IMAGE_SHIMMER__)return;window.__ORVIX_IMAGE_SHIMMER__=true;" +
+        "var css='@keyframes orvixImageShimmer{0%{background-position:-200% 0}100%{background-position:200% 0}}.orvix-image-shimmer{background-image:linear-gradient(90deg,rgba(255,255,255,0.03) 25%,rgba(255,255,255,0.09) 50%,rgba(255,255,255,0.03) 75%)!important;background-size:200% 100%!important;background-repeat:no-repeat!important;animation:orvixImageShimmer 1.2s linear infinite!important;}';" +
+        "var st=document.createElement('style');st.id='orvix-image-shimmer-css';st.textContent=css;(document.head||document.documentElement).appendChild(st);" +
+        "var finished=false,observer=null,timer=null;var cls='orvix-image-shimmer';" +
+        "function clearImg(img){if(img&&img.classList)img.classList.remove(cls);}" +
+        "function watch(img){if(!img||finished||img.tagName!=='IMG'||img.getAttribute('src')==='')return;if(img.complete){clearImg(img);return;}if(img.__orvixImageShimmerWatching){if(!img.classList.contains(cls))img.classList.add(cls);return;}img.__orvixImageShimmerWatching=true;img.classList.add(cls);var done=function(){img.__orvixImageShimmerWatching=false;clearImg(img);};img.addEventListener('load',done,{once:true});img.addEventListener('error',done,{once:true});}" +
+        "function scan(root){if(finished||!root)return;if(root.nodeType===1&&root.tagName==='IMG')watch(root);if(root.querySelectorAll){var imgs=root.querySelectorAll('img:not([src=""])');for(var i=0;i<imgs.length;i++)watch(imgs[i]);}}" +
+        "function cleanup(){if(finished)return;finished=true;if(timer)clearTimeout(timer);if(observer)observer.disconnect();var imgs=document.querySelectorAll('.'+cls);for(var i=0;i<imgs.length;i++)clearImg(imgs[i]);}" +
+        "function start(){if(finished)return;scan(document);if(window.MutationObserver){observer=new MutationObserver(function(records){for(var i=0;i<records.length;i++){var r=records[i];if(r.type==='attributes'&&r.attributeName==='src'){r.target.__orvixImageShimmerWatching=false;clearImg(r.target);watch(r.target);}else{for(var j=0;j<r.addedNodes.length;j++)scan(r.addedNodes[j]);}}});observer.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src']});}window.addEventListener('load',cleanup,{once:true});timer=setTimeout(cleanup,3500);if(document.readyState==='complete')setTimeout(cleanup,0);}" +
         "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start,{once:true});else start();" +
         "}catch(e){}})();";
     private FrameLayout hostContainer;
@@ -791,6 +780,7 @@ public class OrvixWebViewPlugin extends Plugin {
     private volatile float lastTouchRawY = 0f;
 
     private static final long USER_GESTURE_WINDOW_MS = 1100L;
+    private static final long DOWNLOAD_POPUP_GESTURE_WINDOW_MS = 15000L;
     private static final long EXTERNAL_APP_GESTURE_WINDOW_MS = 1000L;
     private static final float SCROLL_HIDE_THRESHOLD_DP = 12f;
     private static final float SCROLL_SHOW_THRESHOLD_DP = 4f;
@@ -1313,6 +1303,11 @@ public class OrvixWebViewPlugin extends Plugin {
                 // unrequested background Play Store redirects, while returning false for all
                 // legitimate navigations so 301/302 download redirect chains follow naturally.
                 if ("http".equals(scheme) || "https".equals(scheme)) {
+                    if (isDirectDownloadUrl(urlStr) && hasRecentDownloadGesture(tabId, request.hasGesture())) {
+                        enqueueNativeDownload(tabId, urlStr, activeUserAgent, null, null,
+                            tabCurrentUrls.get(tabId), -1);
+                        return true;
+                    }
                     if (adBlockEnabled && !pageWhitelisted) {
                         if (isAdOrPopunderUrl(urlStr, pageHost)) {
                             emitShieldBlocked(tabId, "redirect", urlStr);
@@ -1470,7 +1465,8 @@ public class OrvixWebViewPlugin extends Plugin {
                 final int navSeqAtOpen = tabNavigationSeq.getOrDefault(tabId, 0);
 
                 // Immediately reject automatic background / non-gesture popups when AdBlocker is ON
-                if (!userInitiated && adBlockEnabled && blockPopups && !pageWhitelisted) {
+                if (!hasRecentDownloadGesture(tabId, isUserGesture) &&
+                    adBlockEnabled && blockPopups && !pageWhitelisted) {
                     emitShieldBlocked(tabId, "redirect", "popup-window");
                     return false;
                 }
@@ -1553,6 +1549,12 @@ public class OrvixWebViewPlugin extends Plugin {
                                     targetHost != null &&
                                     pageHost != null &&
                                     isSameSiteHost(targetHost, pageHost);
+                                if (isDirectDownloadUrl(trimmed) &&
+                                    hasRecentDownloadGesture(tabId, isUserGesture)) {
+                                    enqueueNativeDownload(tabId, trimmed, activeUserAgent, null, null,
+                                        currentRefererUrl, -1);
+                                    return;
+                                }
                                 boolean knownAdOrPopunder = isAdOrPopunderUrl(trimmed, pageHost);
                                 boolean matchesTouchedAnchor =
                                     !hitAnchorUrl.isEmpty() && hitAnchorUrl.equalsIgnoreCase(trimmed);
@@ -1562,21 +1564,6 @@ public class OrvixWebViewPlugin extends Plugin {
                                 // 1. Block known ad networks, popunder trackers, betting/casino/adult/scam URLs
                                 if (adBlockEnabled && !pageWhitelisted && knownAdOrPopunder) {
                                     emitShieldBlocked(tabId, "redirect", trimmed);
-                                    return;
-                                }
-
-                                // 2. Direct binary file download (.apk, .zip, .mkv, .mp4, etc.) ->
-                                //    hand off to Orvix's built-in downloader without touching active WebView
-                                if (isDirectDownloadUrl(trimmed)) {
-                                    enqueueNativeDownload(
-                                        tabId,
-                                        trimmed,
-                                        activeUserAgent,
-                                        null,
-                                        null,
-                                        currentRefererUrl,
-                                        -1
-                                    );
                                     return;
                                 }
 
@@ -1975,6 +1962,29 @@ public class OrvixWebViewPlugin extends Plugin {
             ioExecutor.execute(() ->
                 writeBase64PayloadToDownloads(tabId, base64OrDataUrl, suggestedFilename, mimeType)
             );
+        }
+
+        @JavascriptInterface
+        public void startDownload(
+            final String url,
+            final String suggestedFilename,
+            final String mimeType
+        ) {
+            if (url == null || url.trim().isEmpty()) return;
+            final String requestedUrl = url.trim();
+            getActivity().runOnUiThread(() -> {
+                WebView page = tabWebViews.get(tabId);
+                String referer = page != null ? page.getUrl() : tabCurrentUrls.get(tabId);
+                String ua = page != null ? page.getSettings().getUserAgentString() : activeUserAgent;
+                String disposition = null;
+                if (suggestedFilename != null && !suggestedFilename.trim().isEmpty()) {
+                    String safeName = sanitizeFilename(suggestedFilename.trim());
+                    if (!safeName.isEmpty()) {
+                        disposition = "attachment; filename=\"" + safeName.replace("\\", "_").replace("\"", "_") + "\"";
+                    }
+                }
+                enqueueNativeDownload(tabId, requestedUrl, ua, disposition, mimeType, referer, -1);
+            });
         }
 
         @JavascriptInterface
@@ -4301,6 +4311,30 @@ public class OrvixWebViewPlugin extends Plugin {
         return lastTouch != null && (System.currentTimeMillis() - lastTouch) <= USER_GESTURE_WINDOW_MS;
     }
 
+    private boolean hasRecentDownloadGesture(String tabId, boolean webViewGesture) {
+        if (webViewGesture) return true;
+        if (tabId == null) return false;
+        Long lastTouch = tabLastUserTouchAt.get(tabId);
+        return lastTouch != null &&
+            (System.currentTimeMillis() - lastTouch) <= DOWNLOAD_POPUP_GESTURE_WINDOW_MS;
+    }
+
+    private static boolean isDownloadFriendlyHost(String host) {
+        if (host == null || host.trim().isEmpty()) return false;
+        String lower = host.toLowerCase(Locale.ROOT);
+        String[] suffixes = {
+            "workers.dev", "r2.dev", "googleusercontent.com", "pixeldrain.com",
+            "vglist.lol", "nexdrive.beer", "hubcloud", "gdflix"
+        };
+        for (String suffix : suffixes) {
+            if (lower.equals(suffix) || lower.endsWith("." + suffix) ||
+                (lower.contains(suffix) && (suffix.equals("hubcloud") || suffix.equals("gdflix")))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private boolean isAdOrPopunderUrl(String url, String pageHost) {
         if (url == null || url.trim().isEmpty()) return false;
         try {
@@ -4309,6 +4343,7 @@ public class OrvixWebViewPlugin extends Plugin {
             if (targetHost != null && pageHost != null && isSameSiteHost(targetHost, pageHost)) {
                 return false;
             }
+            if (isDownloadFriendlyHost(targetHost)) return false;
             if (
                 targetHost != null &&
                 (isHostInSet(targetHost, blockedDomains) ||
