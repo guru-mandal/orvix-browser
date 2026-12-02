@@ -93,7 +93,6 @@ import { AddressBar } from './components/AddressBar';
 import { TabStrip } from './components/TabStrip';
 import { HomePage } from './components/HomePage';
 import { DownloadsPage } from './components/DownloadsPage';
-import { DownloadPromptDialog } from './components/DownloadPromptDialog';
 import { FileViewerModal, FileViewerSource } from './components/FileViewerModal';
 import { WebViewport } from './components/WebViewport';
 import { TabSwitcher } from './components/TabSwitcher';
@@ -118,17 +117,6 @@ import {
   computeImageDragHitAction,
 } from './components/ImageDragActionBar';
 import { Toast } from './components/Toast';
-
-interface PendingDownloadPrompt {
-  id: string;
-  url: string;
-  filename: string;
-  contentLength: number;
-  referer?: string;
-  mimeType?: string;
-  userAgent?: string;
-  cookies?: string;
-}
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -171,7 +159,6 @@ export default function App() {
   const [bookmarks, setBookmarks] = useState<BookmarkItem[]>([]);
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [downloads, setDownloads] = useState<DownloadItem[]>([]);
-  const [pendingDownloadPrompt, setPendingDownloadPrompt] = useState<PendingDownloadPrompt | null>(null);
   const [shieldStats, setShieldStats] = useState<ShieldStats>({
     adsBlocked: 0,
     trackersBlocked: 0,
@@ -935,24 +922,11 @@ export default function App() {
         cookies,
       }) => {
         if (!url) return;
-        if (!nativeHandled) {
-          setPendingDownloadPrompt({
-            id: id || `dl-${Date.now()}`,
-            url,
-            filename: filename || extractDownloadMetadata(url).filename,
-            contentLength: contentLength || 0,
-            referer,
-            mimeType: mimetype,
-            userAgent,
-            cookies,
-          });
-          return;
-        }
         startFileDownload(url, false, {
           id,
-          filename,
+          filename: filename || extractDownloadMetadata(url).filename,
           totalBytes: contentLength,
-          skipNativeTrigger: true,
+          skipNativeTrigger: Boolean(nativeHandled),
           referer,
           mimeType: mimetype,
           userAgent,
@@ -2750,13 +2724,11 @@ export default function App() {
         resolvedFilename = `${resolvedFilename}.${ext}`;
       }
 
-      // Open the same download confirmation dialog used by normal webpage downloads.
-      // Do not enqueue immediately: the user must be able to review/edit the filename first.
-      setPendingDownloadPrompt({
+      // Start detected-media downloads immediately; use the best available filename.
+      startFileDownload(item.url, false, {
         id: item.id || `dl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        url: item.url,
         filename: resolvedFilename,
-        contentLength: item.sizeBytes || 0,
+        totalBytes: item.sizeBytes || 0,
         referer: item.referer || item.pageUrl || activeTab?.url,
         mimeType: item.mimeType,
         userAgent: item.userAgent,
@@ -3286,33 +3258,6 @@ export default function App() {
             hoveredAction={imageDragHoveredAction}
             topOffsetPx={(scrollBarHidden ? 0 : topBarHeight) + 18}
             zoneRefs={imageDragZoneRefs}
-          />
-        )}
-
-        {pendingDownloadPrompt && (
-          <DownloadPromptDialog
-            filename={pendingDownloadPrompt.filename}
-            topOffsetPx={topBarHeight}
-            url={pendingDownloadPrompt.url}
-            settings={settings}
-            onClose={() => setPendingDownloadPrompt(null)}
-            onOpenSettings={() => {
-              setPendingDownloadPrompt(null);
-              setDownloadsOverlayOpen(true);
-            }}
-            onStart={(confirmedFilename) => {
-              const request = pendingDownloadPrompt;
-              setPendingDownloadPrompt(null);
-              startFileDownload(request.url, false, {
-                id: request.id,
-                filename: confirmedFilename,
-                totalBytes: request.contentLength,
-                referer: request.referer,
-                mimeType: request.mimeType,
-                userAgent: request.userAgent,
-                cookies: request.cookies,
-              });
-            }}
           />
         )}
 
