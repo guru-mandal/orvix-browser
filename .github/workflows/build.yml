@@ -287,6 +287,17 @@ jobs:
             echo "No icon.png or public/icon.png found; keeping default Capacitor icons."
           fi
 
+      - name: Set Orvix release version
+        run: |
+          node -e '
+            const fs = require("fs");
+            const path = "android/app/build.gradle";
+            let gradle = fs.readFileSync(path, "utf8");
+            gradle = gradle.replace(/versionCode\\s+\\d+/, "versionCode 6");
+            gradle = gradle.replace(/versionName\\s+["'][^"']+["']/, "versionName \\"1.05.05\\"");
+            fs.writeFileSync(path, gradle, "utf8");
+          '
+
       - name: Build Android Debug APK
         working-directory: android
         run: |
