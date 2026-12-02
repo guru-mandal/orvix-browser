@@ -162,6 +162,18 @@ public class OrvixWebViewPlugin extends Plugin {
         "if((direct(href)||a.hasAttribute('download'))&&typeof b.startDownload==='function'){b.startDownload(href,a.getAttribute('download')||'',a.getAttribute('type')||'');e.preventDefault();}" +
         "},true);" +
         "})();";
+    private static final String YOUTUBE_AD_CLEANER_JS =
+        "(function(){if(window.__ORVIX_YT_CLEANER__)return;window.__ORVIX_YT_CLEANER__=true;" +
+        "var host=(location.hostname||'').toLowerCase();if(host!=='youtube.com'&&!host.endsWith('.youtube.com'))return;" +
+        "var css='ytd-ad-slot-renderer,ytm-promoted-sparkles-web-renderer,#player-ads,.video-ads,.ytp-ad-module,#masthead-ad,ytd-display-ad-renderer,ytd-promoted-sparkles-text-search-renderer{display:none!important;visibility:hidden!important;pointer-events:none!important;}';" +
+        "function clean(){try{if(!document.getElementById('orvix-yt-ad-css')){var s=document.createElement('style');s.id='orvix-yt-ad-css';s.textContent=css;(document.head||document.documentElement).appendChild(s);}" +
+        "var p=document.querySelector('#movie_player');if(p&&(p.classList.contains('ad-showing')||p.classList.contains('ad-interrupting'))){var v=p.querySelector('video');if(v){v.muted=true;v.volume=0;try{if(Number.isFinite(v.duration)&&v.duration>0&&v.currentTime<v.duration-0.15)v.currentTime=Math.max(0,v.duration-0.1);}catch(e){}}}" +
+        "var b=document.querySelector('.ytp-ad-skip-button,.ytp-skip-ad-button,.ytp-ad-skip-button-modern');if(b&&!b.disabled)b.click();" +
+        "}catch(e){}}" +
+        "var pending=false;function schedule(){if(pending)return;pending=true;setTimeout(function(){pending=false;clean();},500);}" +
+        "if(window.MutationObserver&&document.documentElement){var mo=new MutationObserver(schedule);mo.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['class']});}" +
+        "clean();setInterval(clean,500);})();";
+
     private static final byte[] EMPTY_GIF_BYTES = new byte[] {
         71, 73, 70, 56, 57, 97, 1, 0, 1, 0, (byte) 128, 0, 0, 0, 0, 0,
         (byte) 255, (byte) 255, (byte) 255, 33, (byte) 249, 4, 1, 0, 0, 0, 0,
@@ -380,6 +392,7 @@ public class OrvixWebViewPlugin extends Plugin {
         "var lastPushedTitle='';" +
         "var mediaRe=/\\.(mp4|m4a|mp3|aac|m3u8|mpd|webm|ogg|opus|m4v|mov|mkv|flac|wav)(\\?|#|$)/i;" +
         "var ytRe=/googlevideo\\.com\\/videoplayback/i;" +
+        "function isAdUrl(u){var x=String(u||'').toLowerCase();return /doubleclick\\.net|googlesyndication\\.com|googleadservices\\.com|youtube\\.com\\/(?:pagead\\/|ptracking|api\\/stats\\/ads)/i.test(x)||(/googlevideo\\.com\\/videoplayback/i.test(x)&&/[?&](?:ctier=l|oad=)/i.test(x));}" +
         "var skipRe=/\\.(ts|m4s|vtt|srt|jpg|jpeg|png|webp|gif|svg|css|js|woff2?|ttf|ico)(\\?|#|$)/i;" +
         "var suffixRe=/\\s*(?:[-–—|•·:]\\s*(?:YouTube|JioSaavn|Listen\\s+on\\s+JioSaavn|Spotify|SoundCloud|Instagram|Facebook|X|Twitter|Gaana|Wynk\\s*Music?|Apple\\s*Music|Amazon\\s*Music|Vimeo|Dailymotion|Twitch|TikTok|Hungama|Watch\\s+Online|Free\\s+Download|Online\\s+Music|Songs?\\s+Download).*|\\s+on\\s+(?:JioSaavn|YouTube|Spotify|SoundCloud|Instagram|Facebook|X|Twitter))$/i;" +
         "function cleanTitle(raw){" +
@@ -451,7 +464,7 @@ public class OrvixWebViewPlugin extends Plugin {
         "var u=rawUrl.trim();" +
         "try{u=new URL(u,location.href).href;}catch(e){}" +
         "if(!/^https?:\\/\\//i.test(u))return;" +
-        "if(skipRe.test(u))return;" +
+        "if(isAdUrl(u)||skipRe.test(u))return;" +
         "if(/\\.mpd(?:[?#]|$)|\\.m3u8(?:[?#]|$)|format=m3u8/i.test(u)){recentManifests=recentManifests.filter(function(x){return Date.now()-x.at<15000;});if(!recentManifests.some(function(x){return x.url===u;}))recentManifests.push({url:u,at:Date.now()});}" +
         "var isYt=ytRe.test(u);" +
         "if(!isYt&&!mediaRe.test(u)&&!isMediaMime(mime))return;" +
@@ -531,7 +544,7 @@ public class OrvixWebViewPlugin extends Plugin {
         "document.addEventListener(ev,function(e){if(e.target&&(e.target.tagName==='VIDEO'||e.target.tagName==='AUDIO')){scanNode(e.target);scanPerf();}},true);" +
         "});" +
         "try{" +
-        "var mo=new MutationObserver(function(){scanAll();});" +
+        "var scanPending=false;var mo=new MutationObserver(function(){if(scanPending)return;scanPending=true;setTimeout(function(){scanPending=false;scanAll();},500);});" +
         "if(document.documentElement)mo.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src']});" +
         "}catch(e){}" +
         "try{" +
@@ -541,7 +554,7 @@ public class OrvixWebViewPlugin extends Plugin {
         "var reqUrl='';" +
         "try{" +
         "reqUrl=typeof input==='string'?input:(input&&input.url?input.url:'');" +
-        "if(reqUrl&&(ytRe.test(reqUrl)||mediaRe.test(reqUrl))&&!skipRe.test(reqUrl))report(reqUrl,'','',null);" +
+        "if(reqUrl&&!isAdUrl(reqUrl)&&(ytRe.test(reqUrl)||mediaRe.test(reqUrl))&&!skipRe.test(reqUrl))report(reqUrl,'','',null);" +
         "}catch(e){}" +
         "var p=origFetch.apply(this,arguments);" +
         "try{" +
@@ -566,7 +579,7 @@ public class OrvixWebViewPlugin extends Plugin {
         "XMLHttpRequest.prototype.open=function(method,url){" +
         "try{" +
         "this.__orvixUrl=typeof url==='string'?url:'';" +
-        "if(this.__orvixUrl&&(ytRe.test(this.__orvixUrl)||mediaRe.test(this.__orvixUrl))&&!skipRe.test(this.__orvixUrl))report(this.__orvixUrl,'','',null);" +
+        "if(this.__orvixUrl&&!isAdUrl(this.__orvixUrl)&&(ytRe.test(this.__orvixUrl)||mediaRe.test(this.__orvixUrl))&&!skipRe.test(this.__orvixUrl))report(this.__orvixUrl,'','',null);" +
         "}catch(e){}" +
         "return origOpen.apply(this,arguments);" +
         "};" +
@@ -1204,6 +1217,9 @@ public class OrvixWebViewPlugin extends Plugin {
             )
         );
         webView.setBackgroundColor(Color.parseColor("#0F0F0F"));
+        // Keep Chromium compositing on the GPU for scrolling and video surfaces.
+        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        webView.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
 
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -1262,6 +1278,10 @@ public class OrvixWebViewPlugin extends Plugin {
 
                     if (adBlockEnabled && !request.isForMainFrame()) {
                         String pageHost = tabCurrentHosts.get(tabId);
+                        if (isKnownYouTubeAdNetworkRequest(reqUrl) || isYouTubeAdRequest(reqUrl, pageHost)) {
+                            emitShieldBlocked(tabId, "ad", reqUrl);
+                            return buildBlockedStubResponse(reqUrl, request.getRequestHeaders());
+                        }
                         boolean pageWhitelisted =
                             pageHost != null && isHostInSet(pageHost, whitelistedDomains);
                         boolean sameSite =
@@ -1284,7 +1304,8 @@ public class OrvixWebViewPlugin extends Plugin {
                     }
 
                     // Passive Smart Video Sniffer on allowed media requests (captures headers too)
-                    if (streamSnifferEnabled && !request.isForMainFrame()) {
+                    if (streamSnifferEnabled && !request.isForMainFrame() &&
+                        !isKnownYouTubeAdNetworkRequest(reqUrl) && !isYouTubeAdRequest(reqUrl, tabCurrentHosts.get(tabId))) {
                         inspectNetworkVideoRequest(tabId, reqUrl, request.getRequestHeaders());
                     }
                 }
@@ -2560,6 +2581,7 @@ public class OrvixWebViewPlugin extends Plugin {
                 (lower.contains("itag=") || lower.contains("mime=")));
 
         if (isGoogleVideoPlayback) {
+            if (isKnownYouTubeAdNetworkRequest(reqUrl)) return;
             inspectAndRegisterMediaStream(tabId, reqUrl, "", "", "", "", requestHeaders, false);
             return;
         }
@@ -4225,6 +4247,11 @@ public class OrvixWebViewPlugin extends Plugin {
     private void injectActiveScripts(String tabId, WebView view) {
         if (view == null) return;
 
+        String activeUrl = tabCurrentUrls.get(tabId);
+        if (adBlockEnabled && activeUrl != null && isYouTubeHost(Uri.parse(activeUrl).getHost())) {
+            view.evaluateJavascript(YOUTUBE_AD_CLEANER_JS, null);
+        }
+
         // Always attach lightweight blob:/data: anchor download bridge, SPA scroll helper, and image drag detector on every page
         view.evaluateJavascript(BLOB_DOWNLOAD_HELPER_JS, null);
         view.evaluateJavascript(SCROLL_DIRECTION_HELPER_JS, null);
@@ -4406,6 +4433,32 @@ public class OrvixWebViewPlugin extends Plugin {
      * but must not exempt these known ad-only endpoints. Do not block googlevideo
      * videoplayback URLs here: those can be the actual video/audio stream.
      */
+    private boolean isYouTubeHost(String host) {
+        if (host == null) return false;
+        String h = host.toLowerCase(Locale.ROOT);
+        return h.equals("youtube.com") || h.endsWith(".youtube.com");
+    }
+
+    private boolean isKnownYouTubeAdNetworkRequest(String url) {
+        if (url == null) return false;
+        try {
+            Uri uri = Uri.parse(url);
+            String host = uri.getHost();
+            if (host == null) return false;
+            String h = host.toLowerCase(Locale.ROOT);
+            if (h.equals("doubleclick.net") || h.endsWith(".doubleclick.net") ||
+                h.equals("googlesyndication.com") || h.endsWith(".googlesyndication.com") ||
+                h.equals("googleadservices.com") || h.endsWith(".googleadservices.com")) return true;
+            if (h.equals("googlevideo.com") || h.endsWith(".googlevideo.com")) {
+                String query = uri.getEncodedQuery();
+                return query != null && Pattern.compile("(?i)(^|&)(ctier=l|oad=)").matcher(query).find();
+            }
+            return false;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     private boolean isYouTubeAdRequest(String url, String pageHost) {
         if (url == null || pageHost == null) return false;
         String page = pageHost.toLowerCase(Locale.ROOT);
@@ -4417,7 +4470,7 @@ public class OrvixWebViewPlugin extends Plugin {
             String h = host.toLowerCase(Locale.ROOT);
             String path = uri.getPath() != null ? uri.getPath().toLowerCase(Locale.ROOT) : "";
             if (!(h.equals("youtube.com") || h.endsWith(".youtube.com"))) return false;
-            return path.startsWith("/pagead/") ||
+            return isKnownYouTubeAdNetworkRequest(url) || path.startsWith("/pagead/") ||
                 path.equals("/ptracking") ||
                 path.startsWith("/ptracking/") ||
                 path.equals("/api/stats/ads") ||
