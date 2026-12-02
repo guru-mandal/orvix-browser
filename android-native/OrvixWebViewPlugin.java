@@ -58,6 +58,7 @@ import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 import com.getcapacitor.JSArray;
@@ -762,6 +763,7 @@ public class OrvixWebViewPlugin extends Plugin {
         "})();";
 
     private FrameLayout hostContainer;
+    private FrameLayout loadingOverlay;
     private FrameLayout fullscreenContainer;
     private View customFullscreenView;
     private WebChromeClient.CustomViewCallback customFullscreenCallback;
@@ -1002,8 +1004,84 @@ public class OrvixWebViewPlugin extends Plugin {
         }
     }
 
+    private void ensureLoadingOverlayOnUiThread() {
+        if (hostContainer == null || loadingOverlay != null) return;
+
+        loadingOverlay = new FrameLayout(getContext());
+        loadingOverlay.setBackgroundColor(Color.parseColor("#0B1018"));
+        loadingOverlay.setClickable(true);
+        loadingOverlay.setFocusable(true);
+
+        LinearLayout content = new LinearLayout(getContext());
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setGravity(Gravity.CENTER);
+        FrameLayout.LayoutParams contentLp = new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        );
+        loadingOverlay.addView(content, contentLp);
+
+        TextView brand = new TextView(getContext());
+        brand.setText("ORVIX");
+        brand.setTextColor(Color.WHITE);
+        brand.setTextSize(TypedValue.COMPLEX_UNIT_SP, 30);
+        brand.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        brand.setLetterSpacing(0.16f);
+        brand.setGravity(Gravity.CENTER);
+        content.addView(brand);
+
+        ProgressBar spinner = new ProgressBar(getContext());
+        LinearLayout.LayoutParams spinnerLp = new LinearLayout.LayoutParams(
+            dpToPx(38), dpToPx(38)
+        );
+        spinnerLp.topMargin = dpToPx(24);
+        content.addView(spinner, spinnerLp);
+
+        TextView message = new TextView(getContext());
+        message.setText("Loading page…");
+        message.setTextColor(Color.parseColor("#AAB4C3"));
+        message.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        message.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams messageLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        messageLp.topMargin = dpToPx(14);
+        content.addView(message, messageLp);
+
+        FrameLayout.LayoutParams overlayLp = new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        );
+        hostContainer.addView(loadingOverlay, overlayLp);
+        loadingOverlay.setVisibility(View.GONE);
+    }
+
+    private int dpToPx(float dp) {
+        float density = getContext().getResources().getDisplayMetrics().density;
+        return Math.round(dp * density);
+    }
+
+    private void showPageLoadingOnUiThread(String tabId) {
+        if (hostContainer == null || !isContainerVisible || tabId == null || !tabId.equals(activeTabId)) return;
+        ensureLoadingOverlayOnUiThread();
+        if (loadingOverlay != null) {
+            loadingOverlay.setVisibility(View.VISIBLE);
+            loadingOverlay.bringToFront();
+        }
+    }
+
+    private void hidePageLoadingOnUiThread(String tabId) {
+        if (loadingOverlay != null && tabId != null && tabId.equals(activeTabId)) {
+            loadingOverlay.setVisibility(View.GONE);
+        }
+    }
+
     private void ensureHostContainerOnUiThread() {
-        if (hostContainer != null) return;
+        if (hostContainer != null) {
+            ensureLoadingOverlayOnUiThread();
+            return;
+        }
         View bridgeWebView = getBridge().getWebView();
         if (bridgeWebView == null || !(bridgeWebView.getParent() instanceof ViewGroup)) {
             return;
@@ -1349,6 +1427,7 @@ public class OrvixWebViewPlugin extends Plugin {
                 payload.put("url", url);
                 payload.put("canGoBack", view.canGoBack());
                 payload.put("canGoForward", view.canGoForward());
+                showPageLoadingOnUiThread(tabId);
                 notifyListeners("pageStarted", payload);
             }
 
@@ -1369,6 +1448,14 @@ public class OrvixWebViewPlugin extends Plugin {
             }
 
             @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, android.webkit.WebResourceError error) {
+                super.onReceivedError(view, request, error);
+                if (request != null && request.isForMainFrame()) {
+                    hidePageLoadingOnUiThread(tabId);
+                }
+            }
+
+            @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
                 if (url == null || url.isEmpty() || "about:blank".equalsIgnoreCase(url)) {
@@ -1384,6 +1471,7 @@ public class OrvixWebViewPlugin extends Plugin {
                 payload.put("title", view.getTitle() != null ? view.getTitle() : "");
                 payload.put("canGoBack", view.canGoBack());
                 payload.put("canGoForward", view.canGoForward());
+                hidePageLoadingOnUiThread(tabId);
                 notifyListeners("pageFinished", payload);
             }
         });
