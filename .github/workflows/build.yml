@@ -245,7 +245,7 @@ jobs:
             ].join("\n");
             fs.writeFileSync(`${filePathsDir}/file_paths.xml`, filePathsXml, "utf8");
             console.log("Updated AndroidManifest.xml with audio/default browser permissions, FileProvider, file_paths.xml, and OrvixDownloadService.");
-NODE
+          NODE
 
       - name: Generate custom Android launcher icons
         run: |
