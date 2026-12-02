@@ -8,6 +8,10 @@ on:
       - feature/universal-file-viewer
       - feature/orvix-six-ui-native-updates
       - fix/download-resume-range
+  pull_request:
+    branches:
+      - main
+      - master
   workflow_dispatch:
 
 jobs:
