@@ -570,7 +570,7 @@ export function buildShieldInjectionScript(
   var REDIRECT_URL_RE = /([?&](clickid|subid|sub_id|aff_id|zoneid|bannerid|popunder|interstitial|pubid|offer_id)=|\\/(popunder|clickunder|redirect-offer|download-apk-free|android-update\\.apk|flash-player-update|cleaner-pro\\.apk|claim-prize|lucky-winner|spin-to-win)\\b)/i;
   var SUSPICIOUS_HOST_RE = /(^|\\.)(popunder|clickunder|popads|popcash|adserver|adclick|adtrack|betting-promo|casino-bonus|fake-update|apk-installer|scam-alert|trk\\d*|clk\\d*)[.-]/i;
   var FORCED_APP_SCHEME_RE = /^(intent:|market:|upi:|itms-apps:|itms-appss:)/i;
-  var ANTI_ADBLOCK_RE = /(ad\\s*block(er)?\\s*(detected|enabled|active|found|warning|notice)|disable\\s*(your\\s*)?ad\\s*block(er)?|turn\\s*off\\s*(your\\s*)?ad\\s*block(er)?|pause\\s*(your\\s*)?ad\\s*block(er)?|whitelist\\s*(this\\s*)?(site|website|domain|us)|using\\s*an?\\s*ad\\s*block(er)?|please\\s*disable\\s*(your\\s*)?ad\\s*block|ad\\s*block(er)?\\s*is\\s*(on|enabled|active|blocking))/i;
+  var ANTI_ADBLOCK_RE = /(ad\\s*-?\\s*block(er)?\\s*(detected|enabled|active|found|warning|notice)|detected\\s*(an?\\s*)?ad\\s*-?\\s*block(er)?|disable\\s*(your\\s*)?ad\\s*-?\\s*block(er)?|turn\\s*off\\s*(your\\s*)?ad\\s*-?\\s*block(er)?|pause\\s*(your\\s*)?ad\\s*-?\\s*block(er)?|whitelist\\s*(this\\s*)?(site|website|domain|us)|using\\s*an?\\s*ad\\s*-?\\s*block(er)?|please\\s*disable\\s*(your\\s*)?ad\\s*-?\\s*block|ad\\s*-?\\s*block(er)?\\s*is\\s*(on|enabled|active|blocking))/i;
   var DIRECT_FILE_RE = /\\.(apk|xapk|apks|obb|mp4|mkv|webm|avi|mov|m4v|mp3|flac|aac|wav|m4a|ogg|zip|rar|7z|tar|gz|bz2|xz|pdf|docx?|xlsx?|pptx?|epub|iso|exe|dmg|msi|deb|bin)(\\?|$)/i;
 
   function getBaseDomain(hostname) {
@@ -673,18 +673,20 @@ export function buildShieldInjectionScript(
     clearEvent: function() { return this; },
     setOption: function() { return this; }
   };
-  defineStub(window, 'blockAdBlock', fakeAdBlockApi);
+  defineStub(window, 'blockAdBlock', false);
   defineStub(window, 'fuckAdBlock', fakeAdBlockApi);
   defineStub(window, 'sniffAdBlock', fakeAdBlockApi);
   defineStub(window, 'adblockDetector', fakeAdBlockApi);
   defineStub(window, 'admiral', function() {});
 
-  var dummyAdsByGoogle = Array.isArray(window.adsbygoogle) ? window.adsbygoogle : [];
+  var dummyAdsByGoogle = {
+    loaded: true,
+    length: 0,
+    push: function() { return 0; }
+  };
   try {
-    dummyAdsByGoogle.loaded = true;
-    dummyAdsByGoogle.push = function() { return dummyAdsByGoogle.length; };
+    window.adsbygoogle = dummyAdsByGoogle;
   } catch (e) {}
-  window.adsbygoogle = dummyAdsByGoogle;
 
   // Preserve anti-adblock bait elements (.adsbox, .ad-banner, #ad-container) with offsetHeight > 0
   if (!window.__ORVIX_BAIT_PATCHED__) {
@@ -736,13 +738,20 @@ export function buildShieldInjectionScript(
   }
 
   /* === 1. NETWORK INTERCEPTION (THIRD-PARTY AD/TRACKER ONLY — NEVER BLOCKS FIRST-PARTY API/TIMERS) === */
+  var TINY_TRANSPARENT_GIF = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
   var origFetch = window.fetch;
   if (typeof origFetch === 'function') {
     window.fetch = function(input) {
       var reqUrl = typeof input === 'string' ? input : (input && input.url) || '';
       if (isBlockedThirdPartyUrl(reqUrl)) {
         notifyHost('ad', reqUrl);
-        return Promise.resolve(new Response('', { status: 200, statusText: 'OK' }));
+        return Promise.resolve(
+          new Response('', {
+            status: 200,
+            statusText: 'OK',
+            headers: { 'Content-Type': 'application/javascript' }
+          })
+        );
       }
       return origFetch.apply(this, arguments);
     };
@@ -772,16 +781,51 @@ export function buildShieldInjectionScript(
   var origXhrSend = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.send = function() {
     if (this.__orvixBlocked) {
-      try {
-        Object.defineProperty(this, 'status', { value: 200 });
-        Object.defineProperty(this, 'readyState', { value: 4 });
-        Object.defineProperty(this, 'responseText', { value: '' });
-        if (typeof this.onload === 'function') this.onload();
-      } catch (e) {}
+      var self = this;
+      window.setTimeout(function() {
+        try {
+          Object.defineProperty(self, 'status', { configurable: true, value: 200 });
+          Object.defineProperty(self, 'statusText', { configurable: true, value: 'OK' });
+          Object.defineProperty(self, 'readyState', { configurable: true, value: 4 });
+          Object.defineProperty(self, 'responseText', { configurable: true, value: '' });
+          Object.defineProperty(self, 'response', { configurable: true, value: '' });
+          try {
+            self.dispatchEvent(new Event('readystatechange'));
+            self.dispatchEvent(new ProgressEvent('load'));
+            self.dispatchEvent(new ProgressEvent('loadend'));
+          } catch (e2) {
+            if (typeof self.onreadystatechange === 'function') self.onreadystatechange();
+            if (typeof self.onload === 'function') self.onload();
+            if (typeof self.onloadend === 'function') self.onloadend();
+          }
+        } catch (e) {}
+      }, 0);
       return;
     }
     return origXhrSend.apply(this, arguments);
   };
+
+  if (!window.__ORVIX_DOCSTART_NET_PATCHED__) {
+    try {
+      var imgSrcDesc = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src');
+      if (imgSrcDesc && typeof imgSrcDesc.set === 'function') {
+        Object.defineProperty(HTMLImageElement.prototype, 'src', {
+          configurable: true,
+          enumerable: true,
+          get: function() { return imgSrcDesc.get ? imgSrcDesc.get.call(this) : ''; },
+          set: function(val) {
+            var strVal = String(val || '');
+            if (isBlockedThirdPartyUrl(strVal)) {
+              notifyHost('ad', strVal);
+              imgSrcDesc.set.call(this, TINY_TRANSPARENT_GIF);
+              return;
+            }
+            imgSrcDesc.set.call(this, val);
+          }
+        });
+      }
+    } catch (e) {}
+  }
 
   function isExplicitAdOrScamHost(rawUrl) {
     if (!rawUrl || typeof rawUrl !== 'string') return false;

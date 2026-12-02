@@ -2,6 +2,7 @@ package com.mandal.orvix;
 
 import android.Manifest;
 import android.annotation.SuppressLint;
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ContentResolver;
@@ -22,6 +23,7 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
+import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.util.Base64;
 import android.util.TypedValue;
@@ -168,10 +170,14 @@ public class OrvixWebViewPlugin extends Plugin {
     };
 
     /**
-     * Lightweight document-start Anti-Adblock Bypass shim injected before page scripts execute:
-     *  1. Spoofs common ad globals (adsbygoogle, canRunAds, isAdBlockActive, adblockEnabled, etc.)
+     * Document-start Anti-Adblock Bypass shim injected via WebViewCompat.addDocumentStartJavaScript
+     * before any inline <head> script runs:
+     *  1. Spoofs common ad globals (adsbygoogle, canRunAds, isAdBlockActive, adblockEnabled, blockAdBlock, etc.)
      *  2. Preserves bait elements (.adsbox, .ad-banner, #ad-container) with offsetHeight > 0
-     *  3. Auto-dismisses "Ad Blocker Detected" / "disable your ad blocker" overlays & restores scroll
+     *  3. Intercepts fetch, XMLHttpRequest, and Image.prototype.src to return 200 OK empty/1x1 GIF stubs
+     *     for known ad/tracker domains so onload succeeds and onerror anti-adblock checks never trigger
+     *  4. Continuously removes "Ad Blocker Detected" / "Disable Adblock" / "whitelist this website"
+     *     overlays via MutationObserver and restores documentElement/body scroll
      */
     private static final String ANTI_ADBLOCK_DOCUMENT_START_JS =
         "(function(){" +
@@ -182,9 +188,8 @@ public class OrvixWebViewPlugin extends Plugin {
         "if(window.__ORVIX_ANTI_ADBLOCK_SHIM__)return;" +
         "window.__ORVIX_ANTI_ADBLOCK_SHIM__=true;" +
         "function def(obj,k,v){try{Object.defineProperty(obj,k,{configurable:true,enumerable:true,get:function(){return v;},set:function(){}});}catch(e){try{obj[k]=v;}catch(e2){}}}" +
-        "var abg=Array.isArray(window.adsbygoogle)?window.adsbygoogle:[];" +
-        "try{abg.loaded=true;abg.push=function(){return abg.length;};}catch(e){}" +
-        "window.adsbygoogle=abg;" +
+        "var abg={loaded:true,length:0,push:function(){return 0;}};" +
+        "try{window.adsbygoogle=abg;}catch(e){}" +
         "def(window,'canRunAds',true);" +
         "def(window,'isAdBlockActive',false);" +
         "def(window,'adblockEnabled',false);" +
@@ -192,16 +197,18 @@ public class OrvixWebViewPlugin extends Plugin {
         "def(window,'adBlockDetected',false);" +
         "def(window,'hasAdBlock',false);" +
         "def(window,'abDetected',false);" +
+        "def(window,'blockAdBlock',false);" +
         "def(window,'google_ad_status',1);" +
         "def(window,'noBlocker',true);" +
         "var fakeApi={on:function(d,fn){if(!d&&typeof fn==='function'){try{fn();}catch(e){}}return this;},onDetected:function(){return this;},onNotDetected:function(fn){if(typeof fn==='function'){try{fn();}catch(e){}}return this;},check:function(){return false;},emitEvent:function(){return this;},clearEvent:function(){return this;},setOption:function(){return this;}};" +
-        "def(window,'blockAdBlock',fakeApi);" +
         "def(window,'fuckAdBlock',fakeApi);" +
         "def(window,'sniffAdBlock',fakeApi);" +
         "def(window,'adblockDetector',fakeApi);" +
         "def(window,'admiral',function(){});" +
         "var BAIT_SEL='.adsbox,.ad-banner,#ad-container,.pub_300x250,.pub_300x250m,.pub_728x90,.text-ad,.textAd';" +
         "function isBait(el){try{return Boolean(el&&el.nodeType===1&&el.matches&&el.matches(BAIT_SEL));}catch(e){return false;}}" +
+        "if(!window.__ORVIX_BAIT_PATCHED__){" +
+        "window.__ORVIX_BAIT_PATCHED__=true;" +
         "['offsetHeight','offsetWidth','clientHeight'].forEach(function(prop){" +
         "try{" +
         "var proto=prop==='clientHeight'?Element.prototype:HTMLElement.prototype;" +
@@ -211,6 +218,89 @@ public class OrvixWebViewPlugin extends Plugin {
         "}" +
         "}catch(e){}" +
         "});" +
+        "}" +
+        "var AD_HOST_RE=/(^|\\.)(googlesyndication\\.com|doubleclick\\.net|googleadservices\\.com|adservice\\.google\\.|adsterra\\.com|highperformanceformat\\.com|effectivegatecpm\\.com|popads\\.net|popcash\\.net|propellerads\\.com|monetag\\.com|exoclick\\.com|taboola\\.com|outbrain\\.com|mgid\\.com|hilltopads\\.net|admaven\\.com|clickadu\\.com|adcash\\.com|juicyads\\.com|trafficjunky\\.net|adnxs\\.com|criteo\\.com|pubmatic\\.com|rubiconproject\\.com|openx\\.net|smartadserver\\.com|amazon-adsystem\\.com|scorecardresearch\\.com|quantserve\\.com|histats\\.com|statcounter\\.com|hotjar\\.com|clarity\\.ms|google-analytics\\.com|googletagmanager\\.com)$/i;" +
+        "var AD_PATH_RE=/(\\/pagead\\/|adsbygoogle|pubads|prebid(\\.min)?\\.js|\\/adserver\\b|\\/adservice\\b|\\/popunder\\b|\\/clickunder\\b|invoke\\.js|\\/g\\/collect\\?)/i;" +
+        "function baseDom(h){var s=(h||'').toLowerCase().replace(/^www\\./,'');var p=s.split('.');if(p.length<=2)return s;var l2=p.slice(-2).join('.');if(/^(co\\.uk|org\\.uk|co\\.in|org\\.in|com\\.au|com\\.br|co\\.jp)$/.test(l2)&&p.length>=3)return p.slice(-3).join('.');return l2;}" +
+        "var PAGE_BASE=baseDom(location.hostname||'');" +
+        "function isAdReq(raw){" +
+        "try{" +
+        "if(!raw||typeof raw!=='string')return false;" +
+        "var t=raw.trim();if(!t||/^(data:|blob:|javascript:|mailto:|tel:|#)/i.test(t))return false;" +
+        "var u=new URL(t,location.href);" +
+        "var rh=(u.hostname||'').toLowerCase();" +
+        "if(!rh||(PAGE_BASE&&baseDom(rh)===PAGE_BASE))return false;" +
+        "if(window.OrvixAdShield&&typeof window.OrvixAdShield.isBlockedAdUrl==='function'){" +
+        "if(window.OrvixAdShield.isBlockedAdUrl(u.href,location.hostname||''))return true;" +
+        "}" +
+        "return AD_HOST_RE.test(rh)||AD_PATH_RE.test(u.pathname+u.search);" +
+        "}catch(e){return false;}" +
+        "}" +
+        "if(!window.__ORVIX_DOCSTART_NET_PATCHED__){" +
+        "window.__ORVIX_DOCSTART_NET_PATCHED__=true;" +
+        "var TINY_GIF='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';" +
+        "var origFetch=window.fetch;" +
+        "if(typeof origFetch==='function'){" +
+        "window.fetch=function(input){" +
+        "var u=typeof input==='string'?input:(input&&input.url)||'';" +
+        "if(isAdReq(u)){" +
+        "return Promise.resolve(new Response('',{status:200,statusText:'OK',headers:{'Content-Type':'application/javascript'}}));" +
+        "}" +
+        "return origFetch.apply(this,arguments);" +
+        "};" +
+        "}" +
+        "var origOpen=XMLHttpRequest.prototype.open;" +
+        "var origSend=XMLHttpRequest.prototype.send;" +
+        "XMLHttpRequest.prototype.open=function(m,u){" +
+        "var su=String(u||'');" +
+        "if(isAdReq(su)){this.__orvixStubAd=true;this.__orvixStubUrl=su;return;}" +
+        "this.__orvixStubAd=false;" +
+        "return origOpen.apply(this,arguments);" +
+        "};" +
+        "XMLHttpRequest.prototype.send=function(){" +
+        "if(this.__orvixStubAd){" +
+        "var self=this;" +
+        "setTimeout(function(){" +
+        "try{" +
+        "Object.defineProperty(self,'readyState',{configurable:true,value:4});" +
+        "Object.defineProperty(self,'status',{configurable:true,value:200});" +
+        "Object.defineProperty(self,'statusText',{configurable:true,value:'OK'});" +
+        "Object.defineProperty(self,'responseText',{configurable:true,value:''});" +
+        "Object.defineProperty(self,'response',{configurable:true,value:''});" +
+        "try{self.dispatchEvent(new Event('readystatechange'));self.dispatchEvent(new ProgressEvent('load'));self.dispatchEvent(new ProgressEvent('loadend'));}catch(e2){" +
+        "if(typeof self.onreadystatechange==='function')self.onreadystatechange();" +
+        "if(typeof self.onload==='function')self.onload();" +
+        "if(typeof self.onloadend==='function')self.onloadend();" +
+        "}" +
+        "}catch(e){}" +
+        "},0);" +
+        "return;" +
+        "}" +
+        "return origSend.apply(this,arguments);" +
+        "};" +
+        "try{" +
+        "var imgDesc=Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,'src');" +
+        "if(imgDesc&&typeof imgDesc.set==='function'){" +
+        "Object.defineProperty(HTMLImageElement.prototype,'src',{" +
+        "configurable:true," +
+        "enumerable:true," +
+        "get:function(){return imgDesc.get?imgDesc.get.call(this):'';}," +
+        "set:function(v){" +
+        "var sv=String(v||'');" +
+        "if(isAdReq(sv)){imgDesc.set.call(this,TINY_GIF);return;}" +
+        "imgDesc.set.call(this,v);" +
+        "}" +
+        "});" +
+        "}" +
+        "var origSetAttr=Element.prototype.setAttribute;" +
+        "Element.prototype.setAttribute=function(name,val){" +
+        "if(this&&this.tagName==='IMG'&&String(name||'').toLowerCase()==='src'&&isAdReq(String(val||''))){" +
+        "return origSetAttr.call(this,name,TINY_GIF);" +
+        "}" +
+        "return origSetAttr.apply(this,arguments);" +
+        "};" +
+        "}catch(e){}" +
+        "}" +
         "function injectBaitCss(){" +
         "try{" +
         "if(document.getElementById('orvix-bait-shim-css'))return;" +
@@ -220,7 +310,7 @@ public class OrvixWebViewPlugin extends Plugin {
         "(document.head||document.documentElement).appendChild(st);" +
         "}catch(e){}" +
         "}" +
-        "var WALL_RE=/(ad\\s*block(er)?\\s*(detected|enabled|active|found|warning|notice)|disable\\s*(your\\s*)?ad\\s*block(er)?|turn\\s*off\\s*(your\\s*)?ad\\s*block(er)?|pause\\s*(your\\s*)?ad\\s*block(er)?|whitelist\\s*(this\\s*)?(site|website|domain|us)|using\\s*an?\\s*ad\\s*block(er)?|please\\s*disable\\s*(your\\s*)?ad\\s*block|ad\\s*block(er)?\\s*is\\s*(on|enabled|active|blocking))/i;" +
+        "var WALL_RE=/(ad\\s*-?\\s*block(er)?\\s*(detected|enabled|active|found|warning|notice)|detected\\s*(an?\\s*)?ad\\s*-?\\s*block(er)?|disable\\s*(your\\s*)?ad\\s*-?\\s*block(er)?|turn\\s*off\\s*(your\\s*)?ad\\s*-?\\s*block(er)?|pause\\s*(your\\s*)?ad\\s*-?\\s*block(er)?|whitelist\\s*(this\\s*)?(site|website|domain|us)|using\\s*an?\\s*ad\\s*-?\\s*block(er)?|please\\s*disable\\s*(your\\s*)?ad\\s*-?\\s*block|ad\\s*-?\\s*block(er)?\\s*is\\s*(on|enabled|active|blocking))/i;" +
         "function restoreScroll(){" +
         "try{" +
         "var h=document.documentElement;var b=document.body;" +
@@ -269,8 +359,9 @@ public class OrvixWebViewPlugin extends Plugin {
         "else{dismissWalls();}" +
         "window.addEventListener('load',dismissWalls);" +
         "var sched=false;" +
-        "var mo=new MutationObserver(function(){if(sched)return;sched=true;setTimeout(function(){sched=false;dismissWalls();},180);});" +
+        "var mo=new MutationObserver(function(){if(sched)return;sched=true;setTimeout(function(){sched=false;dismissWalls();},150);});" +
         "try{mo.observe(document.documentElement||document,{childList:true,subtree:true});}catch(e){}" +
+        "setInterval(dismissWalls,1200);" +
         "}catch(e){}" +
         "})();";
 
@@ -496,18 +587,62 @@ public class OrvixWebViewPlugin extends Plugin {
         "setInterval(function(){try{pushActiveTitle(null);}catch(e){}},1500);" +
         "})();";
 
+    /**
+     * Lightweight inner-container scroll listener for SPAs that scroll an overflow container
+     * instead of the root WebView window. Root WebView scrolling is tracked natively via
+     * OrvixTabWebView.onScrollChanged.
+     */
+    private static final String SCROLL_DIRECTION_HELPER_JS =
+        "(function(){" +
+        "if(window.__ORVIX_SCROLL_OBSERVER__)return;window.__ORVIX_SCROLL_OBSERVER__=true;" +
+        "var lastYMap=typeof WeakMap==='function'?new WeakMap():null;" +
+        "document.addEventListener('scroll',function(e){" +
+        "try{" +
+        "if(!window.OrvixScrollBridge||typeof window.OrvixScrollBridge.onInnerScroll!=='function')return;" +
+        "var t=e&&e.target;" +
+        "if(!t||t===document||t===document.documentElement||t===document.body||t.nodeType!==1)return;" +
+        "var ch=t.clientHeight||0;var sh=t.scrollHeight||0;" +
+        "var vh=window.innerHeight||600;" +
+        "if(ch<vh*0.65||sh-ch<=120)return;" +
+        "var st=t.scrollTop||0;" +
+        "var prev=lastYMap&&lastYMap.has(t)?lastYMap.get(t):st;" +
+        "if(lastYMap)lastYMap.set(t,st);" +
+        "var dy=st-prev;" +
+        "window.OrvixScrollBridge.onInnerScroll(st,Math.max(0,sh-ch),dy);" +
+        "}catch(err){}" +
+        "},{passive:true,capture:true});" +
+        "})();";
+
     private FrameLayout hostContainer;
     private FrameLayout fullscreenContainer;
     private View customFullscreenView;
     private WebChromeClient.CustomViewCallback customFullscreenCallback;
 
     private static final long USER_GESTURE_WINDOW_MS = 1100L;
+    private static final long EXTERNAL_APP_GESTURE_WINDOW_MS = 1000L;
+    private static final float SCROLL_HIDE_THRESHOLD_DP = 12f;
+    private static final float SCROLL_SHOW_THRESHOLD_DP = 4f;
+    private static final float TOP_PINNED_SCROLL_DP = 10f;
+    private static final float DEFAULT_TOP_CHROME_DP = 94f;
+    private static final long SCROLL_RESIZE_COOLDOWN_MS = 320L;
+
+    private static final class TabScrollState {
+        float downAccumDp = 0f;
+        float upAccumDp = 0f;
+        boolean hidden = false;
+        long ignoreUntilMs = 0L;
+    }
+
     private static final Pattern SUSPICIOUS_REDIRECT_URL_PATTERN = Pattern.compile(
         "([?&](clickid|subid|sub_id|aff_id|zoneid|bannerid|popunder|interstitial|pubid|offer_id)=|/(popunder|clickunder|redirect-offer|download-apk-free|android-update\\.apk|flash-player-update|cleaner-pro\\.apk|claim-prize|lucky-winner|spin-to-win)\\b)",
         Pattern.CASE_INSENSITIVE
     );
     private static final Pattern SUSPICIOUS_HOST_KEYWORD_PATTERN = Pattern.compile(
         "(^|\\.)(popunder|clickunder|popads|popcash|adserver|adclick|adtrack|betting-promo|casino-bonus|fake-update|apk-installer|scam-alert|trk\\d*|clk\\d*)[.-]",
+        Pattern.CASE_INSENSITIVE
+    );
+    private static final Pattern BLOCKED_EXTERNAL_PACKAGE_PATTERN = Pattern.compile(
+        "(casino|betting|1xbet|bet365|betway|melbet|parimatch|mostbet|pinup|rummy|teenpatti|poker|slots|jackpot|roulette|gambl|popads|popcash|adsterra|propeller|monetag|exoclick|admaven|hilltopads|clickadu|adcash|popunder|clickunder|cleanerpro|phonecleaner|rambooster|fakeupdate|scam|adult|xxx|porn|hookup)",
         Pattern.CASE_INSENSITIVE
     );
 
@@ -521,6 +656,7 @@ public class OrvixWebViewPlugin extends Plugin {
     private final Map<String, Map<String, String>> tabSniffedTitles = new ConcurrentHashMap<>();
     private final Map<String, Long> tabLastUserTouchAt = new ConcurrentHashMap<>();
     private final Map<String, Integer> tabNavigationSeq = new ConcurrentHashMap<>();
+    private final Map<String, TabScrollState> tabScrollStates = new ConcurrentHashMap<>();
     private final Set<String> incognitoTabs = ConcurrentHashMap.newKeySet();
     private final OrvixStreamProxy streamProxy = new OrvixStreamProxy();
     private final ExecutorService ioExecutor = Executors.newCachedThreadPool();
@@ -554,6 +690,7 @@ public class OrvixWebViewPlugin extends Plugin {
     private float lastY = 92f;
     private float lastWidth = 360f;
     private float lastHeight = 600f;
+    private volatile float lastVisibleTopChromeDp = DEFAULT_TOP_CHROME_DP;
     private boolean isContainerVisible = false;
     private volatile boolean overlayOpen = false;
 
@@ -731,6 +868,9 @@ public class OrvixWebViewPlugin extends Plugin {
         lastY = y;
         lastWidth = width;
         lastHeight = height;
+        if (y >= 40f && y <= 180f) {
+            lastVisibleTopChromeDp = y;
+        }
 
         if (hostContainer == null) return;
         View bridgeWebView = getBridge().getWebView();
@@ -747,6 +887,23 @@ public class OrvixWebViewPlugin extends Plugin {
         ViewGroup.LayoutParams rawLp = hostContainer.getLayoutParams();
         if (rawLp instanceof ViewGroup.MarginLayoutParams) {
             ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) rawLp;
+            if (
+                lp.width == pxWidth &&
+                lp.height == pxHeight &&
+                lp.leftMargin == pxLeft &&
+                lp.topMargin == pxTop
+            ) {
+                return;
+            }
+            boolean heightOrTopChanged =
+                Math.abs(lp.topMargin - pxTop) > 2 || Math.abs(lp.height - pxHeight) > 2;
+            if (heightOrTopChanged && activeTabId != null) {
+                TabScrollState scrollState = tabScrollStates.get(activeTabId);
+                if (scrollState != null) {
+                    scrollState.ignoreUntilMs =
+                        SystemClock.uptimeMillis() + SCROLL_RESIZE_COOLDOWN_MS;
+                }
+            }
             lp.width = pxWidth;
             lp.height = pxHeight;
             lp.leftMargin = pxLeft;
@@ -771,9 +928,44 @@ public class OrvixWebViewPlugin extends Plugin {
         }
     }
 
+    private final class OrvixTabWebView extends WebView {
+
+        private final String tabId;
+
+        OrvixTabWebView(Context context, String tabId) {
+            super(context);
+            this.tabId = tabId;
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent event) {
+            if (event != null && event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                TabScrollState state = tabScrollStates.get(tabId);
+                if (state != null) {
+                    state.downAccumDp = 0f;
+                    state.upAccumDp = 0f;
+                }
+            }
+            return super.onTouchEvent(event);
+        }
+
+        @Override
+        protected void onScrollChanged(int l, int t, int oldl, int oldt) {
+            super.onScrollChanged(l, t, oldl, oldt);
+            float density = getResources().getDisplayMetrics().density;
+            if (density <= 0f) density = 1f;
+            float scrollYDp = Math.max(0f, t / density);
+            float deltaYDp = (t - oldt) / density;
+            int range = computeVerticalScrollRange();
+            int extent = computeVerticalScrollExtent();
+            float maxScrollDp = Math.max(0f, (range - extent) / density);
+            handleTabScrollDelta(tabId, scrollYDp, maxScrollDp, deltaYDp);
+        }
+    }
+
     @SuppressLint({"SetJavaScriptEnabled", "ClickableViewAccessibility"})
     private WebView createTabWebViewOnUiThread(final String tabId, final boolean isIncognito) {
-        WebView webView = new WebView(getContext());
+        WebView webView = new OrvixTabWebView(getContext(), tabId);
         webView.setLayoutParams(
             new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -822,10 +1014,11 @@ public class OrvixWebViewPlugin extends Plugin {
             return false;
         });
 
-        // Attach JS bridges for blob:/data: downloads, live video stream sniffing, and anti-adblock state
+        // Attach JS bridges for blob:/data: downloads, live video stream sniffing, scroll tracking, and anti-adblock state
         webView.addJavascriptInterface(new OrvixAdShieldBridge(), "OrvixAdShield");
         webView.addJavascriptInterface(new OrvixDownloadBridge(tabId), "OrvixDownloadBridge");
         webView.addJavascriptInterface(new OrvixMediaBridge(tabId), "OrvixMediaBridge");
+        webView.addJavascriptInterface(new OrvixScrollBridge(tabId), "OrvixScrollBridge");
         attachDocumentStartAntiAdblockShim(webView);
 
         webView.setWebViewClient(new WebViewClient() {
@@ -848,7 +1041,9 @@ public class OrvixWebViewPlugin extends Plugin {
                         // NEVER block whitelisted sites or first-party scripts/timers/XHR
                         if (!pageWhitelisted && !sameSite) {
                             if (
-                                (reqHost != null && isHostInSet(reqHost, blockedDomains)) ||
+                                (reqHost != null &&
+                                    (isHostInSet(reqHost, blockedDomains) ||
+                                        isHostInSet(reqHost, redirectDomains))) ||
                                 matchesUrlToken(reqUrl)
                             ) {
                                 emitShieldBlocked(tabId, "ad", reqUrl);
@@ -919,24 +1114,10 @@ public class OrvixWebViewPlugin extends Plugin {
                     return true;
                 }
 
-                // Block forced App Store / Play Store / UPI / intent redirects that occur without
-                // an explicit user tap, while allowing genuine user-tapped external links.
-                if (adBlockEnabled && !pageWhitelisted && !userInitiated) {
-                    emitShieldBlocked(tabId, "redirect", urlStr);
-                    return true;
-                }
-
-                // Dispatch user-initiated non-HTTP external schemes (tg://, upi://, intent://, mailto:, tel:, whatsapp://, magnet:)
-                try {
-                    Intent intent = "intent".equals(scheme)
-                        ? Intent.parseUri(urlStr, Intent.URI_INTENT_SCHEME)
-                        : new Intent(Intent.ACTION_VIEW, uri);
-                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    getContext().startActivity(intent);
-                } catch (Exception ignored) {
-                    // Ignore unsupported external schemes
-                }
-                return true;
+                // Smart External App Link Handler for non-HTTP schemes (tg://, intent://, upi://,
+                // whatsapp://, mailto:, tel:, etc.) with user-gesture gating, blocked ad/casino/popunder
+                // filtering, safe Intent.parseUri handling, and browser_fallback_url support.
+                return handleExternalAppScheme(view, tabId, urlStr, pageHost, request.hasGesture());
             }
 
             @Override
@@ -945,6 +1126,7 @@ public class OrvixWebViewPlugin extends Plugin {
                 if (url == null || url.isEmpty() || "about:blank".equalsIgnoreCase(url)) {
                     return;
                 }
+                resetTabScrollHideState(tabId, true);
                 tabNavigationSeq.put(tabId, tabNavigationSeq.getOrDefault(tabId, 0) + 1);
                 String prevUrl = tabCurrentUrls.get(tabId);
                 if (prevUrl != null && !prevUrl.equals(url)) {
@@ -1173,27 +1355,9 @@ public class OrvixWebViewPlugin extends Plugin {
                                     view.loadUrl(trimmed);
                                 }
                             } else {
-                                // Block forced intent:// / market:// / external app redirects unless
-                                // explicitly triggered by a user tap on a matching link
-                                if (
-                                    adBlockEnabled &&
-                                    !pageWhitelisted &&
-                                    (!userInitiated ||
-                                        (hitAnchorUrl.isEmpty() &&
-                                            (lower.startsWith("intent:") || lower.startsWith("market:"))))
-                                ) {
-                                    emitShieldBlocked(tabId, "redirect", trimmed);
-                                    return;
-                                }
-                                try {
-                                    Intent intent = lower.startsWith("intent:")
-                                        ? Intent.parseUri(trimmed, Intent.URI_INTENT_SCHEME)
-                                        : new Intent(Intent.ACTION_VIEW, Uri.parse(trimmed));
-                                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                                    getContext().startActivity(intent);
-                                } catch (Exception ignored) {
-                                    // Ignore unsupported scheme
-                                }
+                                // Route non-HTTP external schemes from target="_blank"/window.open
+                                // through the same gesture-gated External App Link Handler.
+                                handleExternalAppScheme(view, tabId, trimmed, pageHost, isUserGesture);
                             }
                         } finally {
                             cleanupTransport.run();
@@ -1497,6 +1661,30 @@ public class OrvixWebViewPlugin extends Plugin {
             }
             return true;
         }
+
+        @JavascriptInterface
+        public boolean isBlockedAdUrl(final String rawUrl, final String pageHost) {
+            if (!adBlockEnabled || rawUrl == null || rawUrl.trim().isEmpty()) return false;
+            try {
+                String cleanPage = pageHost != null ? pageHost.trim().toLowerCase(Locale.ROOT) : "";
+                if (!cleanPage.isEmpty() && isHostInSet(cleanPage, whitelistedDomains)) {
+                    return false;
+                }
+                Uri uri = Uri.parse(rawUrl.trim());
+                String reqHost = uri != null ? uri.getHost() : null;
+                if (reqHost != null && !cleanPage.isEmpty() && isSameSiteHost(reqHost, cleanPage)) {
+                    return false;
+                }
+                return (
+                    (reqHost != null &&
+                        (isHostInSet(reqHost, blockedDomains) ||
+                            isHostInSet(reqHost, redirectDomains))) ||
+                    matchesUrlToken(rawUrl)
+                );
+            } catch (Exception ignored) {
+                return false;
+            }
+        }
     }
 
     /**
@@ -1572,6 +1760,120 @@ public class OrvixWebViewPlugin extends Plugin {
                 false
             );
         }
+    }
+
+    /**
+     * JavaScript interface exposed as `window.OrvixScrollBridge` inside every WebView tab
+     * for single-page apps that scroll an inner full-viewport container instead of the root WebView.
+     */
+    private final class OrvixScrollBridge {
+
+        private final String tabId;
+
+        OrvixScrollBridge(String tabId) {
+            this.tabId = tabId;
+        }
+
+        @JavascriptInterface
+        public void onInnerScroll(
+            final float scrollYDp,
+            final float maxScrollDp,
+            final float deltaYDp
+        ) {
+            mainHandler.post(() -> handleTabScrollDelta(tabId, scrollYDp, maxScrollDp, deltaYDp));
+        }
+    }
+
+    private void resetTabScrollHideState(String tabId, boolean notifyIfNeeded) {
+        if (tabId == null) return;
+        TabScrollState state = tabScrollStates.get(tabId);
+        boolean wasHidden = state != null && state.hidden;
+        if (state != null) {
+            state.downAccumDp = 0f;
+            state.upAccumDp = 0f;
+            state.hidden = false;
+            state.ignoreUntilMs = SystemClock.uptimeMillis() + SCROLL_RESIZE_COOLDOWN_MS;
+        }
+        if (notifyIfNeeded && wasHidden && tabId.equals(activeTabId)) {
+            emitScrollDirection(tabId, false, 0f, 0f);
+        }
+    }
+
+    private void handleTabScrollDelta(
+        String tabId,
+        float scrollYDp,
+        float maxScrollDp,
+        float deltaYDp
+    ) {
+        if (tabId == null || !tabId.equals(activeTabId) || overlayOpen) return;
+        TabScrollState state = tabScrollStates.computeIfAbsent(tabId, k -> new TabScrollState());
+        long now = SystemClock.uptimeMillis();
+
+        // Always keep top bar visible at the very top of a page (scrollY <= 10)
+        if (scrollYDp <= TOP_PINNED_SCROLL_DP) {
+            state.downAccumDp = 0f;
+            state.upAccumDp = 0f;
+            if (state.hidden) {
+                state.hidden = false;
+                state.ignoreUntilMs = now + SCROLL_RESIZE_COOLDOWN_MS;
+                emitScrollDirection(tabId, false, scrollYDp, maxScrollDp);
+            }
+            return;
+        }
+
+        // Keep top bar permanently visible if the page is too short to scroll past the top chrome
+        float minScrollableWhenShownDp = Math.max(64f, lastVisibleTopChromeDp) + 24f;
+        boolean tooShortToScroll = state.hidden
+            ? maxScrollDp <= 8f
+            : maxScrollDp <= minScrollableWhenShownDp;
+        if (tooShortToScroll) {
+            state.downAccumDp = 0f;
+            state.upAccumDp = 0f;
+            if (state.hidden) {
+                state.hidden = false;
+                state.ignoreUntilMs = now + SCROLL_RESIZE_COOLDOWN_MS;
+                emitScrollDirection(tabId, false, scrollYDp, maxScrollDp);
+            }
+            return;
+        }
+
+        if (now < state.ignoreUntilMs) {
+            return;
+        }
+
+        if (deltaYDp > 0f) {
+            state.downAccumDp += deltaYDp;
+            state.upAccumDp = 0f;
+            if (!state.hidden && state.downAccumDp >= SCROLL_HIDE_THRESHOLD_DP) {
+                state.hidden = true;
+                state.downAccumDp = 0f;
+                state.ignoreUntilMs = now + SCROLL_RESIZE_COOLDOWN_MS;
+                emitScrollDirection(tabId, true, scrollYDp, maxScrollDp);
+            }
+        } else if (deltaYDp < 0f) {
+            state.upAccumDp += (-deltaYDp);
+            state.downAccumDp = 0f;
+            if (state.hidden && state.upAccumDp >= SCROLL_SHOW_THRESHOLD_DP) {
+                state.hidden = false;
+                state.upAccumDp = 0f;
+                state.ignoreUntilMs = now + SCROLL_RESIZE_COOLDOWN_MS;
+                emitScrollDirection(tabId, false, scrollYDp, maxScrollDp);
+            }
+        }
+    }
+
+    private void emitScrollDirection(
+        String tabId,
+        boolean hidden,
+        float scrollYDp,
+        float maxScrollDp
+    ) {
+        JSObject payload = new JSObject();
+        payload.put("tabId", tabId != null ? tabId : "");
+        payload.put("hidden", hidden);
+        payload.put("scrollY", Math.round(scrollYDp));
+        payload.put("maxScrollY", Math.round(maxScrollDp));
+        notifyListeners("scrollDirection", payload);
     }
 
     private static boolean isSupportedVideoPlatformUrl(String url) {
@@ -3093,6 +3395,27 @@ public class OrvixWebViewPlugin extends Plugin {
             );
         }
 
+        if (
+            "iframe".equals(secFetchDest) ||
+            "document".equals(secFetchDest) ||
+            pathOnly.endsWith(".html") ||
+            pathOnly.endsWith(".htm")
+        ) {
+            headers.put("Content-Type", "text/html; charset=utf-8");
+            return new WebResourceResponse(
+                "text/html",
+                "utf-8",
+                200,
+                "OK",
+                headers,
+                new ByteArrayInputStream(
+                    "<!doctype html><html><head></head><body></body></html>".getBytes(
+                        StandardCharsets.UTF_8
+                    )
+                )
+            );
+        }
+
         if (pathOnly.endsWith(".json") || accept.contains("application/json")) {
             headers.put("Content-Type", "application/json; charset=utf-8");
             return new WebResourceResponse(
@@ -3119,8 +3442,9 @@ public class OrvixWebViewPlugin extends Plugin {
     private void injectActiveScripts(String tabId, WebView view) {
         if (view == null) return;
 
-        // Always attach lightweight blob:/data: anchor download bridge on every page
+        // Always attach lightweight blob:/data: anchor download bridge and SPA scroll helper on every page
         view.evaluateJavascript(BLOB_DOWNLOAD_HELPER_JS, null);
+        view.evaluateJavascript(SCROLL_DIRECTION_HELPER_JS, null);
 
         // Attach Smart Video Sniffer DOM/Media observer when enabled
         if (streamSnifferEnabled) {
@@ -3306,6 +3630,246 @@ public class OrvixWebViewPlugin extends Plugin {
         );
     }
 
+    private boolean hasExternalAppUserGesture(String tabId, boolean webViewGesture) {
+        if (webViewGesture) return true;
+        if (tabId == null) return false;
+        Long lastTouch = tabLastUserTouchAt.get(tabId);
+        return (
+            lastTouch != null &&
+            (System.currentTimeMillis() - lastTouch) <= EXTERNAL_APP_GESTURE_WINDOW_MS
+        );
+    }
+
+    private boolean isBlockedExternalPackage(String packageName) {
+        if (packageName == null || packageName.trim().isEmpty()) return false;
+        String lowerPkg = packageName.trim().toLowerCase(Locale.ROOT);
+        if (BLOCKED_EXTERNAL_PACKAGE_PATTERN.matcher(lowerPkg).find()) {
+            return true;
+        }
+        return isHostInSet(lowerPkg, blockedDomains) || isHostInSet(lowerPkg, redirectDomains);
+    }
+
+    private boolean isBlockedExternalAppUrl(String rawUrl, Intent parsedIntent, String pageHost) {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) return true;
+        String lowerRaw = rawUrl.toLowerCase(Locale.ROOT);
+        if (parsedIntent != null) {
+            if (isBlockedExternalPackage(parsedIntent.getPackage())) {
+                return true;
+            }
+            String dataStr = parsedIntent.getDataString();
+            if (dataStr != null && !dataStr.isEmpty()) {
+                String lowerData = dataStr.toLowerCase(Locale.ROOT);
+                if (
+                    (lowerData.startsWith("http://") || lowerData.startsWith("https://")) &&
+                    isAdOrPopunderUrl(dataStr, pageHost)
+                ) {
+                    return true;
+                }
+            }
+        }
+        try {
+            Uri uri = Uri.parse(rawUrl.trim());
+            if ("market".equalsIgnoreCase(uri.getScheme())) {
+                String marketId = uri.getQueryParameter("id");
+                if (isBlockedExternalPackage(marketId)) {
+                    return true;
+                }
+            }
+        } catch (Exception ignored) {
+            // Fall through to raw pattern checks
+        }
+        int pkgIdx = lowerRaw.indexOf(";package=");
+        if (pkgIdx >= 0) {
+            int endIdx = lowerRaw.indexOf(';', pkgIdx + 9);
+            String pkgToken = endIdx > pkgIdx + 9
+                ? lowerRaw.substring(pkgIdx + 9, endIdx)
+                : lowerRaw.substring(pkgIdx + 9);
+            if (isBlockedExternalPackage(pkgToken)) {
+                return true;
+            }
+        }
+        return isAdOrPopunderUrl(rawUrl, pageHost);
+    }
+
+    private static String getFriendlyExternalAppLabel(String scheme) {
+        if (scheme == null || scheme.isEmpty()) return "this";
+        switch (scheme.toLowerCase(Locale.ROOT)) {
+            case "tg":
+                return "Telegram";
+            case "whatsapp":
+                return "WhatsApp";
+            case "upi":
+                return "UPI";
+            case "mailto":
+                return "email";
+            case "tel":
+                return "phone";
+            case "market":
+                return "Play Store";
+            case "intent":
+                return "this app";
+            default:
+                return scheme.toUpperCase(Locale.ROOT);
+        }
+    }
+
+    private void showNoAppInstalledToast(final String scheme) {
+        final Context ctx = getContext();
+        if (ctx == null) return;
+        final String label = getFriendlyExternalAppLabel(scheme);
+        final String message = "this".equals(label) || "this app".equals(label)
+            ? "No installed app found to open this link"
+            : "No installed app found to open " + label + " link";
+        mainHandler.post(() -> Toast.makeText(ctx, message, Toast.LENGTH_SHORT).show());
+    }
+
+    /**
+     * Smart External App Link Handler:
+     * - Allows non-HTTP schemes (tg://, intent://, upi://, whatsapp://, mailto:, tel:, etc.)
+     *   ONLY when triggered by a genuine user tap (hasGesture or touch within 1000ms) and not
+     *   targeting blocked ad/casino/popunder packages.
+     * - Parses intent:// safely via Intent.parseUri(URI_INTENT_SCHEME), strips unsafe flags and
+     *   explicit internal components, and falls back to browser_fallback_url in the WebView when
+     *   the target app is not installed (without auto-redirecting to Play Store).
+     * - Launches custom schemes via ACTION_VIEW inside a safe try-catch and returns true so the
+     *   WebView never displays net::ERR_UNKNOWN_URL_SCHEME.
+     */
+    private boolean handleExternalAppScheme(
+        final WebView view,
+        final String tabId,
+        final String urlStr,
+        final String pageHost,
+        final boolean webViewGesture
+    ) {
+        if (urlStr == null || urlStr.trim().isEmpty()) return true;
+        final String trimmed = urlStr.trim();
+        Uri uri;
+        try {
+            uri = Uri.parse(trimmed);
+        } catch (Exception ignored) {
+            return true;
+        }
+        String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase(Locale.ROOT) : "";
+        if (scheme.isEmpty() || "about".equals(scheme) || "javascript".equals(scheme)) {
+            return false;
+        }
+        // Never allow untrusted web pages to launch local file:// or content:// URIs externally
+        if ("file".equals(scheme) || "content".equals(scheme)) {
+            return true;
+        }
+
+        boolean userInitiated = hasExternalAppUserGesture(tabId, webViewGesture);
+        if (!userInitiated) {
+            // Silently block automatic background script redirects (intent://, market://, etc.)
+            emitShieldBlocked(tabId, "redirect", trimmed);
+            return true;
+        }
+
+        Context ctx = getContext();
+        if (ctx == null) return true;
+        String ownPackage = ctx.getPackageName();
+
+        if ("intent".equals(scheme)) {
+            Intent intent;
+            try {
+                intent = Intent.parseUri(trimmed, Intent.URI_INTENT_SCHEME);
+            } catch (Exception ignored) {
+                showNoAppInstalledToast(scheme);
+                return true;
+            }
+            if (intent == null) return true;
+
+            // Harden parsed intent against component/selector redirection, unsafe inner schemes/actions,
+            // and URI permission leaks
+            Uri intentData = intent.getData();
+            String innerScheme = (intentData != null && intentData.getScheme() != null)
+                ? intentData.getScheme().toLowerCase(Locale.ROOT)
+                : "";
+            if ("file".equals(innerScheme) || "content".equals(innerScheme)) {
+                return true;
+            }
+            String intentAction = intent.getAction();
+            if (
+                intentAction != null &&
+                !Intent.ACTION_VIEW.equals(intentAction) &&
+                !Intent.ACTION_DIAL.equals(intentAction) &&
+                !Intent.ACTION_SENDTO.equals(intentAction)
+            ) {
+                intent.setAction(Intent.ACTION_VIEW);
+            }
+            intent.addCategory(Intent.CATEGORY_BROWSABLE);
+            intent.setComponent(null);
+            intent.setSelector(null);
+            intent.setFlags(
+                (intent.getFlags() &
+                    ~(Intent.FLAG_GRANT_READ_URI_PERMISSION |
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION |
+                        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION |
+                        Intent.FLAG_GRANT_PREFIX_URI_PERMISSION)) |
+                Intent.FLAG_ACTIVITY_NEW_TASK
+            );
+
+            String targetPkg = intent.getPackage();
+            if (targetPkg != null && targetPkg.equalsIgnoreCase(ownPackage)) {
+                return true;
+            }
+            if (isBlockedExternalAppUrl(trimmed, intent, pageHost)) {
+                emitShieldBlocked(tabId, "redirect", trimmed);
+                return true;
+            }
+
+            try {
+                ctx.startActivity(intent);
+                return true;
+            } catch (ActivityNotFoundException notFound) {
+                String fallbackUrl = intent.getStringExtra("browser_fallback_url");
+                if (fallbackUrl != null && !fallbackUrl.trim().isEmpty()) {
+                    final String cleanFallback = fallbackUrl.trim();
+                    String lowerFallback = cleanFallback.toLowerCase(Locale.ROOT);
+                    if (
+                        (lowerFallback.startsWith("http://") ||
+                            lowerFallback.startsWith("https://")) &&
+                        !isAdOrPopunderUrl(cleanFallback, pageHost) &&
+                        (!isPlayStoreOrAppStoreUrl(cleanFallback) ||
+                            "com.android.vending".equalsIgnoreCase(targetPkg))
+                    ) {
+                        if (view != null) {
+                            mainHandler.post(() -> view.loadUrl(cleanFallback));
+                        }
+                        return true;
+                    }
+                    if (isAdOrPopunderUrl(cleanFallback, pageHost)) {
+                        emitShieldBlocked(tabId, "redirect", cleanFallback);
+                        return true;
+                    }
+                }
+                // Do not auto-redirect to Play Store unless explicitly requested; inform user cleanly
+                showNoAppInstalledToast(scheme);
+                return true;
+            } catch (Exception ignored) {
+                showNoAppInstalledToast(scheme);
+                return true;
+            }
+        }
+
+        if (isBlockedExternalAppUrl(trimmed, null, pageHost)) {
+            emitShieldBlocked(tabId, "redirect", trimmed);
+            return true;
+        }
+
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW, uri);
+            intent.setComponent(null);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(intent);
+        } catch (ActivityNotFoundException notFound) {
+            showNoAppInstalledToast(scheme);
+        } catch (Exception ignored) {
+            showNoAppInstalledToast(scheme);
+        }
+        return true;
+    }
+
     private boolean matchesUrlToken(String url) {
         if (url == null || url.isEmpty() || urlTokens.isEmpty()) return false;
         String lower = url.toLowerCase(Locale.ROOT);
@@ -3333,6 +3897,7 @@ public class OrvixWebViewPlugin extends Plugin {
             );
         }
         activeTabId = tabId;
+        resetTabScrollHideState(tabId, false);
         updateVideoFabVisibilityOnUiThread();
     }
 
@@ -3545,6 +4110,7 @@ public class OrvixWebViewPlugin extends Plugin {
         tabSniffedTitles.remove(tabId);
         tabLastUserTouchAt.remove(tabId);
         tabNavigationSeq.remove(tabId);
+        tabScrollStates.remove(tabId);
         boolean wasIncognito = incognitoTabs.remove(tabId);
         if (wv != null) {
             wv.stopLoading();

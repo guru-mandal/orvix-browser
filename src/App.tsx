@@ -176,9 +176,12 @@ export default function App() {
   } | null>(null);
   const [addressBarOverlayOpen, setAddressBarOverlayOpen] = useState(false);
   const [addressBarDismissSignal, setAddressBarDismissSignal] = useState(0);
+  const [scrollBarHidden, setScrollBarHidden] = useState(false);
+  const [topBarHeight, setTopBarHeight] = useState(93);
   const [deferredInstallPrompt, setDeferredInstallPrompt] =
     useState<BeforeInstallPromptEvent | null>(null);
 
+  const topBarRef = useRef<HTMLDivElement | null>(null);
   const downloadsBackRef = useRef<(() => boolean) | null>(null);
   const detectedMediaBackRef = useRef<(() => boolean) | null>(null);
   const tabsRef = useRef<BrowserTab[]>(tabs);
@@ -774,8 +777,15 @@ export default function App() {
   // overwriting or mutating custom JS historyStack/reloadKey (which would wipe native WebView history).
   useEffect(() => {
     return registerNativeWebViewEvents({
+      onScrollDirection: ({ tabId, hidden }) => {
+        if (!tabId || tabId !== activeTabIdRef.current) return;
+        setScrollBarHidden(hidden);
+      },
       onPageStarted: ({ tabId, url, canGoBack: nativeBack, canGoForward: nativeForward }) => {
         if (!tabId) return;
+        if (tabId === activeTabIdRef.current) {
+          setScrollBarHidden(false);
+        }
         const cleanUrl = url && url !== 'about:blank' ? url : '';
         if (cleanUrl) {
           setDetectedMediaByTab((prev) => {
@@ -1667,6 +1677,33 @@ export default function App() {
       addressBarOverlayOpen
   );
 
+  const isWebViewportActive = Boolean(
+    activeTab && activeTab.url !== '' && !isDownloadsInternalUrl(activeTab.url)
+  );
+  const isTopBarCollapsed =
+    scrollBarHidden && isWebViewportActive && !hasOverlayOpen && !addressBarOverlayOpen;
+
+  // Measure the top bar (TabStrip + AddressBar) height so it collapses pixel-for-pixel cleanly
+  useEffect(() => {
+    const el = topBarRef.current;
+    if (!el) return;
+    const measure = () => {
+      const h = el.offsetHeight;
+      if (h > 40) {
+        setTopBarHeight(h);
+      }
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Reveal top bar immediately when switching tabs, returning Home, reloading, or opening address bar
+  useEffect(() => {
+    setScrollBarHidden(false);
+  }, [activeTab?.id, activeTab?.reloadKey, isWebViewportActive, addressBarOverlayOpen]);
+
   // Inform Android MainActivity's OnBackPressedCallback whenever any overlay/modal is open
   // so hardware/gesture Back closes the overlay without navigating the underlying WebView.
   useEffect(() => {
@@ -2364,19 +2401,25 @@ export default function App() {
     if (!activeTab?.url || isInternalBrowserUrl(activeTab.url)) return;
     const host = normalizeDomainToken(activeTab.url).replace(/^www\./, '');
     if (!host) return;
-    const currentlyWhitelisted = isDomainWhitelisted(
-      host,
-      settings.whitelistedDomains
-    );
-    const nextWhitelist = currentlyWhitelisted
-      ? settings.whitelistedDomains.filter((d) => {
+    const currentlyBlockingThisSite =
+      settings.adBlockEnabled &&
+      !isDomainWhitelisted(host, settings.whitelistedDomains);
+
+    const nextAdBlockEnabled = currentlyBlockingThisSite
+      ? settings.adBlockEnabled
+      : true;
+    const nextWhitelist = currentlyBlockingThisSite
+      ? Array.from(new Set([host, ...settings.whitelistedDomains]))
+      : settings.whitelistedDomains.filter((d) => {
           const clean = normalizeDomainToken(d).replace(/^www\./, '');
           return clean !== host && !host.endsWith(`.${clean}`);
-        })
-      : Array.from(new Set([host, ...settings.whitelistedDomains]));
+        });
 
-    updateSettings({ whitelistedDomains: nextWhitelist });
-    void syncNativeAdBlock(settings.adBlockEnabled, {
+    updateSettings({
+      adBlockEnabled: nextAdBlockEnabled,
+      whitelistedDomains: nextWhitelist,
+    });
+    void syncNativeAdBlock(nextAdBlockEnabled, {
       blockPopups: settings.blockPopupsAndRedirects,
       antiFingerprint: settings.antiFingerprint,
       customBlockedDomains: settings.customBlockedDomains,
@@ -2395,9 +2438,9 @@ export default function App() {
       )
     );
     showToast(
-      currentlyWhitelisted
-        ? `AdBlocker re-enabled for ${host}`
-        : `Whitelisted ${host} — reloading`
+      currentlyBlockingThisSite
+        ? `Ads allowed on ${host} — reloading`
+        : `Blocking ads on ${host} — reloading`
     );
   }, [
     activeTab?.id,
@@ -2534,56 +2577,68 @@ export default function App() {
           : 'bg-[#F8FAFC] dark:bg-[#121516] text-slate-900 dark:text-[#E8EAED]'
       }`}
     >
-      {/* Row 1: Pitch-Black Chrome/Kiwi Top Tab Strip */}
-      <TabStrip
-        tabs={tabs}
-        activeTabId={activeTab?.id ?? ''}
-        isIncognito={effectiveIncognito}
-        onSelectTab={handleSelectTab}
-        onCloseTab={handleCloseTab}
-        onTogglePinTab={handleTogglePinTab}
-        onReorderTabs={handleReorderTabs}
-        onNewTab={() => handleNewTab(effectiveIncognito)}
-      />
+      {/* Chrome-style Smooth Scroll-to-Hide & Scroll-to-Show Top Chrome (TabStrip + AddressBar) */}
+      <div
+        ref={topBarRef}
+        aria-hidden={isTopBarCollapsed}
+        style={{
+          marginTop: isTopBarCollapsed ? `-${topBarHeight}px` : '0px',
+        }}
+        className={`relative z-30 shrink-0 transition-[margin-top,opacity] duration-200 ease-out will-change-[margin-top] ${
+          isTopBarCollapsed ? 'opacity-0 pointer-events-none' : 'opacity-100'
+        }`}
+      >
+        {/* Row 1: Pitch-Black Chrome/Kiwi Top Tab Strip */}
+        <TabStrip
+          tabs={tabs}
+          activeTabId={activeTab?.id ?? ''}
+          isIncognito={effectiveIncognito}
+          onSelectTab={handleSelectTab}
+          onCloseTab={handleCloseTab}
+          onTogglePinTab={handleTogglePinTab}
+          onReorderTabs={handleReorderTabs}
+          onNewTab={() => handleNewTab(effectiveIncognito)}
+        />
 
-      {/* Row 2: Clean Minimal Wide-Pill Toolbar */}
-      <AddressBar
-        url={activeTab?.url ?? ''}
-        pageTitle={activeTab?.title ?? 'New tab'}
-        isLoading={Boolean(activeTab?.isLoading)}
-        isIncognito={effectiveIncognito}
-        isBookmarked={isCurrentBookmarked}
-        searchEngineId={settings.searchEngine}
-        bookmarks={bookmarks}
-        history={history}
-        shortcuts={shortcuts}
-        clipboardUrl={clipboardUrl}
-        detectedMediaCount={activeDetectedMedia.length}
-        onOpenDetectedMedia={handleOpenDetectedMedia}
-        onNavigate={navigateActiveTab}
-        onSelectSearchEngine={(engine: SearchEngineId) =>
-          updateSettings({ searchEngine: engine })
-        }
-        onToggleBookmark={handleToggleBookmark}
-        onShareUrl={handleShareUrl}
-        onCopyUrl={handleCopyUrl}
-        onFocusAddressBar={() => void checkClipboardForUrl()}
-        onOpenClipboardUrl={(copied) => {
-          dismissedClipboardUrlRef.current = copied;
-          setClipboardUrl(null);
-          navigateActiveTab(copied);
-        }}
-        onDismissClipboardUrl={() => {
-          dismissedClipboardUrlRef.current = clipboardUrl;
-          setClipboardUrl(null);
-        }}
-        onVoiceStatus={showToast}
-        onHome={handleHome}
-        onRefreshOrStop={handleRefreshOrStop}
-        onOpenMenu={() => setActiveSheet('menu')}
-        onOverlayChange={setAddressBarOverlayOpen}
-        dismissSignal={addressBarDismissSignal}
-      />
+        {/* Row 2: Clean Minimal Wide-Pill Toolbar */}
+        <AddressBar
+          url={activeTab?.url ?? ''}
+          pageTitle={activeTab?.title ?? 'New tab'}
+          isLoading={Boolean(activeTab?.isLoading)}
+          isIncognito={effectiveIncognito}
+          isBookmarked={isCurrentBookmarked}
+          searchEngineId={settings.searchEngine}
+          bookmarks={bookmarks}
+          history={history}
+          shortcuts={shortcuts}
+          clipboardUrl={clipboardUrl}
+          detectedMediaCount={activeDetectedMedia.length}
+          onOpenDetectedMedia={handleOpenDetectedMedia}
+          onNavigate={navigateActiveTab}
+          onSelectSearchEngine={(engine: SearchEngineId) =>
+            updateSettings({ searchEngine: engine })
+          }
+          onToggleBookmark={handleToggleBookmark}
+          onShareUrl={handleShareUrl}
+          onCopyUrl={handleCopyUrl}
+          onFocusAddressBar={() => void checkClipboardForUrl()}
+          onOpenClipboardUrl={(copied) => {
+            dismissedClipboardUrlRef.current = copied;
+            setClipboardUrl(null);
+            navigateActiveTab(copied);
+          }}
+          onDismissClipboardUrl={() => {
+            dismissedClipboardUrlRef.current = clipboardUrl;
+            setClipboardUrl(null);
+          }}
+          onVoiceStatus={showToast}
+          onHome={handleHome}
+          onRefreshOrStop={handleRefreshOrStop}
+          onOpenMenu={() => setActiveSheet('menu')}
+          onOverlayChange={setAddressBarOverlayOpen}
+          dismissSignal={addressBarDismissSignal}
+        />
+      </div>
 
       {/* Full-Height Primary Viewport: Clean #121212 Home Screen Canvas OR Embedded Web Page */}
       {!activeTab ||
@@ -2656,6 +2711,7 @@ export default function App() {
             showToast('Refreshing page...');
           }}
           onContextMenuRequest={(payload) => setContextMenu(payload)}
+          onScrollBarVisibilityChange={setScrollBarHidden}
         />
       )}
 

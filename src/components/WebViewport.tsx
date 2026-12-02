@@ -65,6 +65,7 @@ interface WebViewportProps {
   onForward: () => void;
   onRefresh: () => void;
   onContextMenuRequest?: (payload: ContextMenuPayload) => void;
+  onScrollBarVisibilityChange?: (hidden: boolean) => void;
 }
 
 type SwipeSide = 'left' | 'right';
@@ -141,12 +142,27 @@ export const WebViewport: React.FC<WebViewportProps> = ({
   onForward,
   onRefresh,
   onContextMenuRequest,
+  onScrollBarVisibilityChange,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const gestureRef = useRef<GestureSession | null>(null);
   const pullSessionRef = useRef<PullRefreshSession | null>(null);
   const lastNavRef = useRef<{ tabId: string; reloadKey: number } | null>(null);
+  const lastBoundsRef = useRef<{ x: number; y: number; width: number; height: number } | null>(null);
+  const previewScrollRef = useRef<{
+    downAccum: number;
+    upAccum: number;
+    hidden: boolean;
+    ignoreUntil: number;
+    lastBlockedScrollTop: number;
+  }>({
+    downAccum: 0,
+    upAccum: 0,
+    hidden: false,
+    ignoreUntil: 0,
+    lastBlockedScrollTop: 0,
+  });
   const latestUrlRef = useRef<string>(url);
   latestUrlRef.current = url;
   const [containerWidth, setContainerWidth] = useState<number>(390);
@@ -166,6 +182,60 @@ export const WebViewport: React.FC<WebViewportProps> = ({
 
   const activeUaInfo = USER_AGENT_PROFILES[userAgent];
   const activeUaString = getActiveUserAgentString(userAgent, customUserAgent);
+
+  const handlePreviewScrollMetrics = useCallback(
+    (scrollY: number, maxScrollY: number, deltaY: number) => {
+      if (!onScrollBarVisibilityChange) return;
+      const state = previewScrollRef.current;
+      const now = performance.now();
+
+      if (scrollY <= 10) {
+        state.downAccum = 0;
+        state.upAccum = 0;
+        if (state.hidden) {
+          state.hidden = false;
+          state.ignoreUntil = now + 300;
+          onScrollBarVisibilityChange(false);
+        }
+        return;
+      }
+
+      const tooShort = state.hidden ? maxScrollY <= 8 : maxScrollY <= 120;
+      if (tooShort) {
+        state.downAccum = 0;
+        state.upAccum = 0;
+        if (state.hidden) {
+          state.hidden = false;
+          state.ignoreUntil = now + 300;
+          onScrollBarVisibilityChange(false);
+        }
+        return;
+      }
+
+      if (now < state.ignoreUntil) return;
+
+      if (deltaY > 0) {
+        state.downAccum += deltaY;
+        state.upAccum = 0;
+        if (!state.hidden && state.downAccum >= 12) {
+          state.hidden = true;
+          state.downAccum = 0;
+          state.ignoreUntil = now + 300;
+          onScrollBarVisibilityChange(true);
+        }
+      } else if (deltaY < 0) {
+        state.upAccum += -deltaY;
+        state.downAccum = 0;
+        if (state.hidden && state.upAccum >= 4) {
+          state.hidden = false;
+          state.upAccum = 0;
+          state.ignoreUntil = now + 300;
+          onScrollBarVisibilityChange(false);
+        }
+      }
+    },
+    [onScrollBarVisibilityChange]
+  );
 
   const measureViewportBounds = useCallback(() => {
     const el = containerRef.current;
@@ -188,7 +258,18 @@ export const WebViewport: React.FC<WebViewportProps> = ({
       setContainerWidth(el.clientWidth || 390);
       setContainerHeight(el.clientHeight || 640);
       if (useEmbeddedNativeWebView) {
-        void updateNativeWebViewBounds(measureViewportBounds());
+        const nextBounds = measureViewportBounds();
+        const prev = lastBoundsRef.current;
+        if (
+          !prev ||
+          prev.x !== nextBounds.x ||
+          prev.y !== nextBounds.y ||
+          prev.width !== nextBounds.width ||
+          prev.height !== nextBounds.height
+        ) {
+          lastBoundsRef.current = nextBounds;
+          void updateNativeWebViewBounds(nextBounds);
+        }
       }
     };
     updateSize();
@@ -255,6 +336,13 @@ export const WebViewport: React.FC<WebViewportProps> = ({
   useEffect(() => {
     gestureRef.current = null;
     pullSessionRef.current = null;
+    previewScrollRef.current = {
+      downAccum: 0,
+      upAccum: 0,
+      hidden: false,
+      ignoreUntil: 0,
+      lastBlockedScrollTop: 0,
+    };
     setActiveSwipe(null);
     setPullOffsetPx(0);
     setPullReady(false);
@@ -683,6 +771,55 @@ export const WebViewport: React.FC<WebViewportProps> = ({
         doc.addEventListener('touchend', clearHold, { passive: true, capture: true });
         doc.addEventListener('touchcancel', clearHold, { passive: true, capture: true });
       }
+
+      const frameScrollFlag = doc as Document & { __orvixScrollBound?: boolean };
+      if (!frameScrollFlag.__orvixScrollBound && frame.contentWindow) {
+        frameScrollFlag.__orvixScrollBound = true;
+        const win = frame.contentWindow;
+        let lastDocY = win.scrollY || doc.documentElement?.scrollTop || 0;
+        const lastInnerY = new WeakMap<Element, number>();
+
+        win.addEventListener(
+          'scroll',
+          () => {
+            const currentY = win.scrollY || doc.documentElement?.scrollTop || doc.body?.scrollTop || 0;
+            const maxY = Math.max(
+              0,
+              (doc.documentElement?.scrollHeight || doc.body?.scrollHeight || 0) - win.innerHeight
+            );
+            const dy = currentY - lastDocY;
+            lastDocY = currentY;
+            handlePreviewScrollMetrics(currentY, maxY, dy);
+          },
+          { passive: true }
+        );
+
+        doc.addEventListener(
+          'scroll',
+          (ev: Event) => {
+            const target = ev.target;
+            if (
+              !(target instanceof Element) ||
+              target === doc.documentElement ||
+              target === doc.body
+            ) {
+              return;
+            }
+            if (target.clientHeight < win.innerHeight * 0.65 || target.scrollHeight - target.clientHeight <= 120) {
+              return;
+            }
+            const currentY = target.scrollTop || 0;
+            const prevY = lastInnerY.get(target) ?? currentY;
+            lastInnerY.set(target, currentY);
+            handlePreviewScrollMetrics(
+              currentY,
+              Math.max(0, target.scrollHeight - target.clientHeight),
+              currentY - prevY
+            );
+          },
+          { passive: true, capture: true }
+        );
+      }
     } catch {
       // Cross-origin frame: sandbox + native Capacitor WebView injection enforce full protection
     }
@@ -692,6 +829,7 @@ export const WebViewport: React.FC<WebViewportProps> = ({
     whitelistedDomains,
     onContextMenuRequest,
     resolveContextTarget,
+    handlePreviewScrollMetrics,
     url,
   ]);
 
@@ -938,6 +1076,14 @@ export const WebViewport: React.FC<WebViewportProps> = ({
           cancelPullRefresh();
         }}
         onContextMenu={handleDomContextMenu}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          const st = el.scrollTop || 0;
+          const maxY = Math.max(0, el.scrollHeight - el.clientHeight);
+          const dy = st - previewScrollRef.current.lastBlockedScrollTop;
+          previewScrollRef.current.lastBlockedScrollTop = st;
+          handlePreviewScrollMetrics(st, maxY, dy);
+        }}
         className={`relative flex-1 flex flex-col items-center justify-center p-5 sm:p-8 overflow-y-auto ${
           isIncognito
             ? 'bg-[#140E24] text-violet-50'

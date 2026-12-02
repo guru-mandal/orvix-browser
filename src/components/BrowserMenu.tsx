@@ -316,16 +316,19 @@ export const BrowserMenu: React.FC<BrowserMenuProps> = ({
           {canWhitelistCurrentSite && (
             <MenuToggleRow
               icon={
-                <ShieldCheck
-                  className={`w-[17px] h-[17px] ${
-                    isCurrentSiteWhitelisted ? 'text-amber-400' : ''
-                  }`}
-                />
+                settings.adBlockEnabled && !isCurrentSiteWhitelisted ? (
+                  <ShieldCheck className="w-[17px] h-[17px] text-emerald-500" />
+                ) : (
+                  <ShieldOff className="w-[17px] h-[17px] text-amber-400" />
+                )
               }
-              label="Whitelist Site"
+              label="Block ads on this site"
               meta={currentHostLabel}
-              checked={isCurrentSiteWhitelisted}
-              onClick={onToggleWhitelistCurrentSite}
+              checked={settings.adBlockEnabled && !isCurrentSiteWhitelisted}
+              onClick={() => {
+                onToggleWhitelistCurrentSite();
+                onClose();
+              }}
             />
           )}
           <MenuActionRow

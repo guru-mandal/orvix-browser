@@ -161,7 +161,8 @@ interface CapacitorWindow extends Window {
             | 'externalUrl'
             | 'hardwareBack'
             | 'videoDetected'
-            | 'videoFabClicked',
+            | 'videoFabClicked'
+            | 'scrollDirection',
           callback: (event: {
             kind?: 'ad' | 'redirect' | 'image' | 'link';
             id?: string;
@@ -191,6 +192,9 @@ interface CapacitorWindow extends Window {
             canGoForward?: boolean;
             mimetype?: string;
             localUri?: string;
+            hidden?: boolean;
+            scrollY?: number;
+            maxScrollY?: number;
           }) => void
         ) => Promise<CapacitorListenerHandle> | CapacitorListenerHandle;
         setForceDarkMode: (options: {
@@ -503,6 +507,12 @@ export interface NativeWebViewEventHandlers {
     tabId: string;
     pageUrl: string;
   }) => void;
+  onScrollDirection?: (evt: {
+    tabId: string;
+    hidden: boolean;
+    scrollY: number;
+    maxScrollY: number;
+  }) => void;
 }
 
 export function registerNativeWebViewEvents(
@@ -677,6 +687,19 @@ export function registerNativeWebViewEvents(
           handlers.onVideoFabClicked?.({
             tabId: evt.tabId || '',
             pageUrl: evt.pageUrl || '',
+          });
+        })
+      );
+    }
+    if (handlers.onScrollDirection) {
+      attach(
+        plugin.addListener('scrollDirection', (evt) => {
+          if (removed) return;
+          handlers.onScrollDirection?.({
+            tabId: evt.tabId || '',
+            hidden: Boolean(evt.hidden),
+            scrollY: typeof evt.scrollY === 'number' ? evt.scrollY : 0,
+            maxScrollY: typeof evt.maxScrollY === 'number' ? evt.maxScrollY : 0,
           });
         })
       );
