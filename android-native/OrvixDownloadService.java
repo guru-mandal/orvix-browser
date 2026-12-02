@@ -56,7 +56,7 @@ import javax.crypto.spec.SecretKeySpec;
 public class OrvixDownloadService extends Service {
 
     public static final String CHANNEL_ID = "orvix_downloads";
-    public static final String CHANNEL_NAME = "Orvix Downloads";
+    public static final String CHANNEL_NAME = "Orvix Download Manager";
 
     public static final String ACTION_START = "com.mandal.orvix.action.DOWNLOAD_START";
     public static final String ACTION_PAUSE = "com.mandal.orvix.action.DOWNLOAD_PAUSE";
@@ -89,6 +89,7 @@ public class OrvixDownloadService extends Service {
     private static final class DownloadTask {
         final String id;
         final int notificationId;
+        final long createdAt = System.currentTimeMillis();
         volatile String url;
         volatile String filename;
         volatile String mimeType;
@@ -155,6 +156,15 @@ public class OrvixDownloadService extends Service {
         String action = intent.getAction();
         String id = intent.getStringExtra(EXTRA_ID);
 
+        // Notification actions use a foreground-service PendingIntent on Android 8+.
+        // Re-enter foreground immediately so Android does not reject the service start.
+        if (ACTION_PAUSE.equals(action) || ACTION_RESUME.equals(action) || ACTION_CANCEL.equals(action)) {
+            DownloadTask actionTask = id != null ? tasks.get(id) : null;
+            if (actionTask != null) {
+                promoteToForeground(actionTask.notificationId, buildOngoingNotification(actionTask));
+            }
+        }
+
         if (ACTION_START.equals(action)) {
             handleStartDownload(intent, id);
         } else if (ACTION_PAUSE.equals(action) && id != null) {
@@ -190,7 +200,7 @@ public class OrvixDownloadService extends Service {
                     CHANNEL_NAME,
                     NotificationManager.IMPORTANCE_LOW
                 );
-                channel.setDescription("Orvix Browser file downloads and live progress");
+                channel.setDescription("Orvix Download Manager file downloads and live progress");
                 channel.setSound(null, null);
                 channel.enableVibration(false);
                 channel.setShowBadge(false);
@@ -1073,7 +1083,9 @@ public class OrvixDownloadService extends Service {
             .setSmallIcon(getNotificationSmallIcon())
             .setContentTitle(task.filename)
             .setContentText(progressLine)
-            .setSubText("Orvix Browser")
+            .setSubText("Orvix Download Manager")
+            .setWhen(task.createdAt)
+            .setShowWhen(true)
             .setContentIntent(openDownloadsIntent)
             .setOnlyAlertOnce(true)
             .setOngoing(!isPaused)
@@ -1119,8 +1131,8 @@ public class OrvixDownloadService extends Service {
         return new NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(getNotificationSmallIcon())
             .setContentTitle(filename)
-            .setContentText("Download complete • Orvix Browser")
-            .setSubText("Orvix Browser")
+            .setContentText("Download complete • Orvix Download Manager")
+            .setSubText("Orvix Download Manager")
             .setContentIntent(contentIntent)
             .setOngoing(false)
             .setAutoCancel(true)
@@ -1145,8 +1157,8 @@ public class OrvixDownloadService extends Service {
         return new NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(getNotificationSmallIcon())
             .setContentTitle(task.filename)
-            .setContentText("Download paused/failed • Orvix Browser")
-            .setSubText("Orvix Browser")
+            .setContentText("Download paused/failed • Orvix Download Manager")
+            .setSubText("Orvix Download Manager")
             .setContentIntent(openDownloadsIntent)
             .setOngoing(false)
             .setAutoCancel(true)
@@ -1177,12 +1189,11 @@ public class OrvixDownloadService extends Service {
         Intent actionIntent = new Intent(this, OrvixDownloadService.class);
         actionIntent.setAction(action);
         actionIntent.putExtra(EXTRA_ID, downloadId);
-        return PendingIntent.getService(
-            this,
-            requestCode,
-            actionIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
-        );
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            return PendingIntent.getForegroundService(this, requestCode, actionIntent, flags);
+        }
+        return PendingIntent.getService(this, requestCode, actionIntent, flags);
     }
 
     private int getNotificationSmallIcon() {
