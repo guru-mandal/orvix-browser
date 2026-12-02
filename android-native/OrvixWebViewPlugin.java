@@ -43,10 +43,13 @@ import android.webkit.CookieManager;
 import java.io.FileInputStream;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
+import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.transformer.Composition;
+import androidx.media3.transformer.DefaultDecoderFactory;
+import androidx.media3.transformer.ExoPlayerAssetLoader;
 import androidx.media3.transformer.EditedMediaItem;
 import androidx.media3.transformer.EditedMediaItemSequence;
 import androidx.media3.transformer.ExportException;
@@ -5050,7 +5053,12 @@ public class OrvixWebViewPlugin extends Plugin {
                         .setDataSourceFactory(httpDataSourceFactory);
 
                 Transformer transformer = new Transformer.Builder(getContext())
-                    .setMediaSourceFactory(mediaSourceFactory)
+                    .setAssetLoaderFactory(new ExoPlayerAssetLoader.Factory(
+                        getContext(),
+                        new DefaultDecoderFactory(getContext()),
+                        Clock.DEFAULT,
+                        mediaSourceFactory
+                    ))
                     .addListener(new Transformer.Listener() {
                         @Override
                         public void onCompleted(Composition completedComposition, ExportResult exportResult) {
