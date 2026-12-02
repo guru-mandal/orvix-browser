@@ -59,8 +59,11 @@ jobs:
               "implementation \"androidx.media3:media3-exoplayer-dash:1.5.1\""
             ];
             if (!gradle.includes("androidx.media3:media3-transformer")) {
-              if (!/dependencies\s*\{/.test(gradle)) throw new Error("Android dependencies block not found");
-              gradle = gradle.replace(/dependencies\s*\{/, match => match + "\n    " + dependencies.join("\n    "));
+              if (/dependencies\\s*\\{/.test(gradle)) {
+                gradle = gradle.replace(/dependencies\\s*\\{/, match => match + "\\n    " + dependencies.join("\\n    "));
+              } else {
+                gradle += "\\n\\ndependencies {\\n    " + dependencies.join("\\n    ") + "\\n}\\n";
+              }
               fs.writeFileSync(gradlePath, gradle, "utf8");
             }
           '
