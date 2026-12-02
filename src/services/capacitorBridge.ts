@@ -721,6 +721,67 @@ export function registerNativeWebViewEvents(
   };
 }
 
+export interface NativeImageDragEvent {
+  phase: 'start' | 'move' | 'end';
+  imageUrl?: string;
+  title?: string;
+  pageUrl?: string;
+  x: number;
+  y: number;
+  commit?: boolean;
+}
+
+export function registerNativeImageDragEvents(handlers: {
+  onImageDragStart?: (evt: {
+    imageUrl: string;
+    title?: string;
+    pageUrl?: string;
+    x: number;
+    y: number;
+  }) => void;
+  onImageDragMove?: (x: number, y: number) => void;
+  onImageDragEnd?: (
+    x: number,
+    y: number,
+    imageUrl?: string,
+    commit?: boolean
+  ) => void;
+}): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const listener = (event: Event) => {
+    const detail = (event as CustomEvent<NativeImageDragEvent>).detail;
+    if (!detail) return;
+    const x =
+      typeof detail.x === 'number' && Number.isFinite(detail.x) ? detail.x : 0;
+    const y =
+      typeof detail.y === 'number' && Number.isFinite(detail.y) ? detail.y : 0;
+
+    if (detail.phase === 'start') {
+      if (!detail.imageUrl) return;
+      handlers.onImageDragStart?.({
+        imageUrl: detail.imageUrl,
+        title: detail.title || undefined,
+        pageUrl: detail.pageUrl || undefined,
+        x,
+        y,
+      });
+    } else if (detail.phase === 'move') {
+      handlers.onImageDragMove?.(x, y);
+    } else if (detail.phase === 'end') {
+      handlers.onImageDragEnd?.(
+        x,
+        y,
+        detail.imageUrl || undefined,
+        detail.commit !== false
+      );
+    }
+  };
+  window.addEventListener('orvix:imageDrag', listener);
+  return () => {
+    window.removeEventListener('orvix:imageDrag', listener);
+  };
+}
+
 /**
  * Listens for incoming default-browser intents (`ACTION_VIEW` / `ACTION_WEB_SEARCH`)
  * captured by Android `MainActivity.onCreate` / `onNewIntent` and `@capacitor/app`

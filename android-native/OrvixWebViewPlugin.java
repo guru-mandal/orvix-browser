@@ -620,16 +620,27 @@ public class OrvixWebViewPlugin extends Plugin {
         "})();";
 
     /**
-     * Lightweight long-press image drag detector (~300ms hold + drag) for <img>, <picture>,
-     * and CSS background-image elements. Once armed and dragged, notifies OrvixImageDragBridge
-     * so native Android renders a finger-following thumbnail and Copy / Download / Share drop zones.
+     * Document-start long-press image drag detector (300ms hold) for <img>, <picture>,
+     * and CSS background-image elements. As soon as the 300ms hold triggers, locks
+     * touch-action & callout selection on the page, suppresses native long-click context menus,
+     * and streams screen coordinates on every touchmove/touchend to the React overlay.
      */
     private static final String IMAGE_DRAG_HELPER_JS =
         "(function(){" +
         "if(window.__ORVIX_IMAGE_DRAG__)return;window.__ORVIX_IMAGE_DRAG__=true;" +
-        "var HOLD_MS=300;var CANCEL_MOVE_PX=10;var DRAG_TRIGGER_PX=4;" +
-        "var timer=null;var armed=false;var dragging=false;" +
-        "var startX=0,startY=0,lastX=0,lastY=0;var activeUrl='',activeTitle='';" +
+        "var HOLD_MS=300;var CANCEL_MOVE_PX=10;" +
+        "var timer=null;var dragging=false;var suppressUntil=0;" +
+        "var startX=0,startY=0,lastX=0,lastY=0,lastVw=0,lastVh=0;" +
+        "var activeUrl='',activeTitle='';" +
+        "var savedStyles=null;" +
+        "function readMetrics(t){" +
+        "var vv=window.visualViewport;" +
+        "var vx=vv?(t.clientX-(vv.offsetLeft||0)):t.clientX;" +
+        "var vy=vv?(t.clientY-(vv.offsetTop||0)):t.clientY;" +
+        "var vw=(vv&&vv.width)?vv.width:(window.innerWidth||0);" +
+        "var vh=(vv&&vv.height)?vv.height:(window.innerHeight||0);" +
+        "return{x:vx,y:vy,vw:vw,vh:vh};" +
+        "}" +
         "function extractTargetImage(el){" +
         "var cur=el;" +
         "for(var depth=0;depth<5&&cur&&cur.nodeType===1;depth++,cur=cur.parentElement){" +
@@ -643,7 +654,7 @@ public class OrvixWebViewPlugin extends Plugin {
         "if(cur.tagName==='PICTURE'){" +
         "var pi=cur.querySelector('img');" +
         "if(pi){" +
-        "var ps=pi.currentSrc||pi.src||pi.getAttribute('src')||'';" +
+        "var ps=pi.currentSrc||pi.src||pi.getAttribute('data-src')||pi.getAttribute('src')||'';" +
         "if(ps){return{url:ps,title:(pi.alt||pi.title||'').trim()};}" +
         "}" +
         "}" +
@@ -664,36 +675,87 @@ public class OrvixWebViewPlugin extends Plugin {
         "return null;" +
         "}" +
         "function resolveUrl(raw){try{return new URL(raw,location.href).href;}catch(e){return raw;}}" +
-        "function reset(){if(timer){clearTimeout(timer);timer=null;}armed=false;dragging=false;activeUrl='';activeTitle='';}" +
+        "function lockPageTouch(){" +
+        "if(savedStyles)return;" +
+        "var html=document.documentElement;var body=document.body;" +
+        "savedStyles={" +
+        "ht:html?html.style.touchAction:'',hc:html?html.style.webkitTouchCallout:''," +
+        "hu:html?html.style.userSelect:'',hwu:html?html.style.webkitUserSelect:''," +
+        "bt:body?body.style.touchAction:'',bc:body?body.style.webkitTouchCallout:''," +
+        "bu:body?body.style.userSelect:'',bwu:body?body.style.webkitUserSelect:''" +
+        "};" +
+        "if(html){html.style.touchAction='none';html.style.webkitTouchCallout='none';html.style.userSelect='none';html.style.webkitUserSelect='none';}" +
+        "if(body){body.style.touchAction='none';body.style.webkitTouchCallout='none';body.style.userSelect='none';body.style.webkitUserSelect='none';}" +
+        "try{var sel=window.getSelection();if(sel&&sel.removeAllRanges)sel.removeAllRanges();}catch(err){}" +
+        "}" +
+        "function unlockPageTouch(){" +
+        "if(!savedStyles)return;" +
+        "var html=document.documentElement;var body=document.body;" +
+        "if(html){html.style.touchAction=savedStyles.ht;html.style.webkitTouchCallout=savedStyles.hc;html.style.userSelect=savedStyles.hu;html.style.webkitUserSelect=savedStyles.hwu;}" +
+        "if(body){body.style.touchAction=savedStyles.bt;body.style.webkitTouchCallout=savedStyles.bc;body.style.userSelect=savedStyles.bu;body.style.webkitUserSelect=savedStyles.bwu;}" +
+        "savedStyles=null;" +
+        "}" +
+        "function resetState(){" +
+        "if(timer){clearTimeout(timer);timer=null;}" +
+        "dragging=false;activeUrl='';activeTitle='';" +
+        "unlockPageTouch();" +
+        "}" +
+        "function finishDrag(e,commit){" +
+        "if(dragging){" +
+        "if(e&&e.cancelable)e.preventDefault();" +
+        "if(e)e.stopPropagation();" +
+        "if(e&&e.changedTouches&&e.changedTouches.length>0){" +
+        "var ct=readMetrics(e.changedTouches[0]);" +
+        "lastX=ct.x;lastY=ct.y;lastVw=ct.vw;lastVh=ct.vh;" +
+        "}" +
+        "if(commit)suppressUntil=Date.now()+450;" +
+        "try{" +
+        "if(window.OrvixImageDragBridge&&typeof window.OrvixImageDragBridge.onImageDragEnd==='function'){" +
+        "window.OrvixImageDragBridge.onImageDragEnd(lastX,lastY,lastVw,lastVh,activeUrl,!!commit);" +
+        "}" +
+        "}catch(err){}" +
+        "}" +
+        "resetState();" +
+        "}" +
         "document.addEventListener('touchstart',function(e){" +
-        "reset();if(!e.touches||e.touches.length!==1)return;" +
+        "resetState();if(!e.touches||e.touches.length!==1)return;" +
         "var t=e.touches[0];var info=extractTargetImage(e.target);" +
         "if(!info||!info.url)return;" +
         "var resolved=resolveUrl(info.url);" +
         "if(!resolved||!/^(https?:|data:|blob:)/i.test(resolved))return;" +
+        "var m=readMetrics(t);" +
         "activeUrl=resolved;activeTitle=info.title||'';" +
-        "startX=lastX=t.clientX;startY=lastY=t.clientY;" +
-        "timer=setTimeout(function(){timer=null;armed=true;},HOLD_MS);" +
-        "},true);" +
-        "document.addEventListener('touchmove',function(e){" +
-        "if(!activeUrl||!e.touches||e.touches.length!==1)return;" +
-        "var t=e.touches[0];lastX=t.clientX;lastY=t.clientY;" +
-        "var dist=Math.hypot(lastX-startX,lastY-startY);" +
-        "if(!armed){if(dist>CANCEL_MOVE_PX)reset();return;}" +
-        "if(dragging){if(e.cancelable)e.preventDefault();return;}" +
-        "if(dist>=DRAG_TRIGGER_PX){" +
-        "dragging=true;if(e.cancelable)e.preventDefault();" +
+        "startX=lastX=m.x;startY=lastY=m.y;lastVw=m.vw;lastVh=m.vh;" +
+        "timer=setTimeout(function(){" +
+        "timer=null;if(!activeUrl)return;" +
+        "dragging=true;lockPageTouch();" +
         "try{" +
         "if(window.OrvixImageDragBridge&&typeof window.OrvixImageDragBridge.onImageDragStart==='function'){" +
-        "window.OrvixImageDragBridge.onImageDragStart(activeUrl,activeTitle,lastX,lastY);" +
+        "window.OrvixImageDragBridge.onImageDragStart(activeUrl,activeTitle,lastX,lastY,lastVw,lastVh);" +
         "}" +
         "}catch(err){}" +
+        "},HOLD_MS);" +
+        "},true);" +
+        "document.addEventListener('touchmove',function(e){" +
+        "if(!activeUrl)return;" +
+        "if(!e.touches||e.touches.length!==1){if(dragging)finishDrag(e,false);else resetState();return;}" +
+        "var m=readMetrics(e.touches[0]);" +
+        "lastX=m.x;lastY=m.y;lastVw=m.vw;lastVh=m.vh;" +
+        "if(!dragging){if(Math.hypot(lastX-startX,lastY-startY)>CANCEL_MOVE_PX)resetState();return;}" +
+        "if(e.cancelable)e.preventDefault();e.stopPropagation();" +
+        "try{" +
+        "if(window.OrvixImageDragBridge&&typeof window.OrvixImageDragBridge.onImageDragMove==='function'){" +
+        "window.OrvixImageDragBridge.onImageDragMove(lastX,lastY,lastVw,lastVh);" +
         "}" +
+        "}catch(err){}" +
         "},{passive:false,capture:true});" +
-        "document.addEventListener('dragstart',function(e){if(armed||dragging)e.preventDefault();},true);" +
-        "document.addEventListener('contextmenu',function(e){if(dragging)e.preventDefault();},true);" +
-        "document.addEventListener('touchend',reset,true);" +
-        "document.addEventListener('touchcancel',reset,true);" +
+        "document.addEventListener('touchend',function(e){finishDrag(e,true);},{passive:false,capture:true});" +
+        "document.addEventListener('touchcancel',function(e){finishDrag(e,false);},{passive:false,capture:true});" +
+        "document.addEventListener('dragstart',function(e){if(dragging||Date.now()<suppressUntil){e.preventDefault();e.stopPropagation();}},true);" +
+        "document.addEventListener('contextmenu',function(e){if(dragging||Date.now()<suppressUntil){e.preventDefault();e.stopPropagation();}},true);" +
+        "document.addEventListener('selectstart',function(e){if(dragging){e.preventDefault();}},true);" +
+        "document.addEventListener('click',function(e){if(Date.now()<suppressUntil){e.preventDefault();e.stopPropagation();}},true);" +
+        "window.addEventListener('blur',function(){if(dragging)finishDrag(null,false);},true);" +
         "})();";
 
     private FrameLayout hostContainer;
@@ -701,18 +763,11 @@ public class OrvixWebViewPlugin extends Plugin {
     private View customFullscreenView;
     private WebChromeClient.CustomViewCallback customFullscreenCallback;
 
-    // Floating Drag-and-Drop Image Action Bar state
-    private FrameLayout imageDragOverlay;
-    private LinearLayout imageDragDropBar;
-    private ImageView imageDragThumbnailView;
-    private final Map<String, LinearLayout> imageDragZoneContainers = new HashMap<>();
-    private final Map<String, View> imageDragZoneCircles = new HashMap<>();
-    private final Map<String, DropActionIconView> imageDragZoneIcons = new HashMap<>();
+    // Floating Drag-and-Drop Image Action Bar bridge state
     private volatile String activeImageDragTabId = null;
     private volatile String activeImageDragUrl = null;
     private volatile String activeImageDragTitle = null;
     private volatile String activeImageDragPageUrl = null;
-    private volatile String hoveredImageDragAction = null;
     private volatile long lastImageDragEndedAtMs = 0L;
     private volatile boolean touchPointerDownInActiveWebView = false;
     private volatile float lastTouchRawX = 0f;
@@ -950,6 +1005,7 @@ public class OrvixWebViewPlugin extends Plugin {
         if (bridgeWebView == null || !(bridgeWebView.getParent() instanceof ViewGroup)) {
             return;
         }
+        bridgeWebView.setBackgroundColor(Color.TRANSPARENT);
         ViewGroup parent = (ViewGroup) bridgeWebView.getParent();
         hostContainer = new FrameLayout(getContext());
         hostContainer.setBackgroundColor(Color.parseColor("#121516"));
@@ -1031,49 +1087,29 @@ public class OrvixWebViewPlugin extends Plugin {
     private final class OrvixTabWebView extends WebView {
 
         private final String tabId;
-        private boolean dispatchingSyntheticCancel = false;
 
         OrvixTabWebView(Context context, String tabId) {
             super(context);
             this.tabId = tabId;
         }
 
-        void cancelChromiumTouchForImageDrag() {
-            long now = SystemClock.uptimeMillis();
-            MotionEvent cancelEvent = MotionEvent.obtain(
-                now,
-                now,
-                MotionEvent.ACTION_CANCEL,
-                Math.max(0f, getWidth() * 0.5f),
-                Math.max(0f, getHeight() * 0.5f),
-                0
-            );
-            dispatchingSyntheticCancel = true;
-            try {
-                super.dispatchTouchEvent(cancelEvent);
-            } finally {
-                dispatchingSyntheticCancel = false;
-                cancelEvent.recycle();
-            }
-            if (getParent() != null) {
-                getParent().requestDisallowInterceptTouchEvent(true);
-            }
-        }
-
         @Override
         public boolean dispatchTouchEvent(MotionEvent event) {
-            if (dispatchingSyntheticCancel) {
-                return super.dispatchTouchEvent(event);
-            }
             if (event != null) {
                 int action = event.getActionMasked();
                 if (action == MotionEvent.ACTION_DOWN) {
                     touchPointerDownInActiveWebView = true;
                     lastTouchRawX = event.getRawX();
                     lastTouchRawY = event.getRawY();
+                    if (tabId.equals(activeImageDragTabId)) {
+                        clearActiveImageDragOnUiThread(true);
+                    }
                 } else if (action == MotionEvent.ACTION_MOVE) {
                     lastTouchRawX = event.getRawX();
                     lastTouchRawY = event.getRawY();
+                    if (tabId.equals(activeImageDragTabId) && getParent() != null) {
+                        getParent().requestDisallowInterceptTouchEvent(true);
+                    }
                 } else if (
                     action == MotionEvent.ACTION_UP ||
                     action == MotionEvent.ACTION_CANCEL
@@ -1081,16 +1117,15 @@ public class OrvixWebViewPlugin extends Plugin {
                     touchPointerDownInActiveWebView = false;
                     lastTouchRawX = event.getRawX();
                     lastTouchRawY = event.getRawY();
-                }
-
-                if (tabId.equals(activeImageDragTabId)) {
-                    if (action == MotionEvent.ACTION_MOVE) {
-                        updateImageDragPositionOnUiThread(event.getRawX(), event.getRawY());
-                        return true;
-                    }
-                    if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                        finishImageDragOnUiThread(action == MotionEvent.ACTION_UP);
-                        return true;
+                    if (tabId.equals(activeImageDragTabId)) {
+                        if (getParent() != null) {
+                            getParent().requestDisallowInterceptTouchEvent(false);
+                        }
+                        mainHandler.postDelayed(() -> {
+                            if (tabId.equals(activeImageDragTabId)) {
+                                clearActiveImageDragOnUiThread(true);
+                            }
+                        }, 140L);
                     }
                 }
             }
@@ -1099,9 +1134,6 @@ public class OrvixWebViewPlugin extends Plugin {
 
         @Override
         public boolean onTouchEvent(MotionEvent event) {
-            if (tabId.equals(activeImageDragTabId)) {
-                return true;
-            }
             if (event != null && event.getActionMasked() == MotionEvent.ACTION_DOWN) {
                 TabScrollState state = tabScrollStates.get(tabId);
                 if (state != null) {
@@ -1699,7 +1731,7 @@ public class OrvixWebViewPlugin extends Plugin {
         webView.setOnLongClickListener(v -> {
             if (
                 tabId.equals(activeImageDragTabId) ||
-                (SystemClock.uptimeMillis() - lastImageDragEndedAtMs) < 350L
+                (SystemClock.uptimeMillis() - lastImageDragEndedAtMs) < 450L
             ) {
                 return true;
             }
@@ -1956,7 +1988,8 @@ public class OrvixWebViewPlugin extends Plugin {
 
     /**
      * JavaScript interface invoked when the user long-presses (~300ms) and drags an image
-     * or background-image element in the active WebView.
+     * or background-image element in the active WebView. Streams converted React screen
+     * coordinates to the React ImageDragActionBar overlay on start, touchmove, and touchend.
      */
     private final class OrvixImageDragBridge {
 
@@ -1971,116 +2004,101 @@ public class OrvixWebViewPlugin extends Plugin {
             final String imageUrl,
             final String title,
             final float clientX,
-            final float clientY
+            final float clientY,
+            final float viewportW,
+            final float viewportH
         ) {
             if (imageUrl == null || imageUrl.trim().isEmpty()) return;
             final String cleanUrl = imageUrl.trim();
             final String cleanTitle = title != null ? title.trim() : "";
             mainHandler.post(() ->
-                startImageDragOverlayOnUiThread(tabId, cleanUrl, cleanTitle, clientX, clientY)
+                handleImageDragStartOnUiThread(
+                    tabId,
+                    cleanUrl,
+                    cleanTitle,
+                    clientX,
+                    clientY,
+                    viewportW,
+                    viewportH
+                )
+            );
+        }
+
+        @JavascriptInterface
+        public void onImageDragMove(
+            final float clientX,
+            final float clientY,
+            final float viewportW,
+            final float viewportH
+        ) {
+            mainHandler.post(() ->
+                handleImageDragMoveOnUiThread(tabId, clientX, clientY, viewportW, viewportH)
+            );
+        }
+
+        @JavascriptInterface
+        public void onImageDragEnd(
+            final float clientX,
+            final float clientY,
+            final float viewportW,
+            final float viewportH,
+            final String imageUrl,
+            final boolean commit
+        ) {
+            final String cleanUrl = imageUrl != null ? imageUrl.trim() : "";
+            mainHandler.post(() ->
+                handleImageDragEndOnUiThread(
+                    tabId,
+                    clientX,
+                    clientY,
+                    viewportW,
+                    viewportH,
+                    cleanUrl,
+                    commit
+                )
             );
         }
     }
 
-    private static final class DropActionIconView extends View {
-
-        private final String action;
-        private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private int iconColor = Color.parseColor("#E8EAED");
-
-        DropActionIconView(Context context, String action) {
-            super(context);
-            this.action = action;
-            float density = context.getResources().getDisplayMetrics().density;
-            strokePaint.setStyle(Paint.Style.STROKE);
-            strokePaint.setStrokeWidth(Math.max(2f, 1.9f * density));
-            strokePaint.setStrokeCap(Paint.Cap.ROUND);
-            strokePaint.setStrokeJoin(Paint.Join.ROUND);
-            fillPaint.setStyle(Paint.Style.FILL);
-        }
-
-        void setIconColor(int color) {
-            if (this.iconColor != color) {
-                this.iconColor = color;
-                invalidate();
-            }
-        }
-
-        @Override
-        protected void onDraw(Canvas canvas) {
-            super.onDraw(canvas);
-            float w = getWidth();
-            float h = getHeight();
-            if (w <= 0 || h <= 0) return;
-            float s = Math.min(w, h) / 24f;
-            float ox = (w - 24f * s) * 0.5f;
-            float oy = (h - 24f * s) * 0.5f;
-            strokePaint.setColor(iconColor);
-            fillPaint.setColor(iconColor);
-
-            canvas.save();
-            canvas.translate(ox, oy);
-            canvas.scale(s, s);
-            if ("copy".equals(action)) {
-                RectF front = new RectF(9f, 9f, 20f, 20f);
-                canvas.drawRoundRect(front, 2.2f, 2.2f, strokePaint);
-                Path back = new Path();
-                back.moveTo(5f, 15f);
-                back.lineTo(4.5f, 15f);
-                back.quadTo(3f, 15f, 3f, 13.5f);
-                back.lineTo(3f, 4.5f);
-                back.quadTo(3f, 3f, 4.5f, 3f);
-                back.lineTo(13.5f, 3f);
-                back.quadTo(15f, 3f, 15f, 4.5f);
-                back.lineTo(15f, 5f);
-                canvas.drawPath(back, strokePaint);
-            } else if ("download".equals(action)) {
-                canvas.drawLine(12f, 4f, 12f, 14.5f, strokePaint);
-                Path arrow = new Path();
-                arrow.moveTo(7.5f, 10.5f);
-                arrow.lineTo(12f, 15f);
-                arrow.lineTo(16.5f, 10.5f);
-                canvas.drawPath(arrow, strokePaint);
-                Path tray = new Path();
-                tray.moveTo(4f, 15.5f);
-                tray.lineTo(4f, 18.5f);
-                tray.quadTo(4f, 20f, 5.5f, 20f);
-                tray.lineTo(18.5f, 20f);
-                tray.quadTo(20f, 20f, 20f, 18.5f);
-                tray.lineTo(20f, 15.5f);
-                canvas.drawPath(tray, strokePaint);
-            } else {
-                // Share 3-node icon
-                canvas.drawLine(8.6f, 13.5f, 15.4f, 17.5f, strokePaint);
-                canvas.drawLine(15.4f, 6.5f, 8.6f, 10.5f, strokePaint);
-                canvas.drawCircle(18f, 5f, 2.7f, strokePaint);
-                canvas.drawCircle(6f, 12f, 2.7f, strokePaint);
-                canvas.drawCircle(18f, 19f, 2.7f, strokePaint);
-            }
-            canvas.restore();
-        }
-    }
-
-    private int dpToPx(float dp) {
-        float density = getContext() != null
-            ? getContext().getResources().getDisplayMetrics().density
-            : 2f;
-        return Math.round(dp * density);
-    }
-
-    private int getImageDragAccentColor(String action) {
-        if ("copy".equals(action)) return Color.parseColor("#34D399");
-        if ("download".equals(action)) return Color.parseColor("#38BDF8");
-        return Color.parseColor("#A78BFA");
-    }
-
-    private void startImageDragOverlayOnUiThread(
-        String tabId,
-        String imageUrl,
-        String title,
+    private float[] convertWebViewCoordsToScreenDp(
+        WebView wv,
         float clientX,
-        float clientY
+        float clientY,
+        float viewportW,
+        float viewportH
+    ) {
+        Context ctx = getContext();
+        float density = ctx != null ? ctx.getResources().getDisplayMetrics().density : 1f;
+        if (density <= 0f) density = 1f;
+        View bridgeView = getBridge() != null ? getBridge().getWebView() : null;
+
+        int[] childLoc = new int[2];
+        int[] bridgeLoc = new int[2];
+        wv.getLocationInWindow(childLoc);
+        if (bridgeView != null) {
+            bridgeView.getLocationInWindow(bridgeLoc);
+        }
+
+        float webViewLeftOffset = (childLoc[0] - bridgeLoc[0]) / density;
+        float webViewTopOffset = (childLoc[1] - bridgeLoc[1]) / density;
+        float wvWidthDp = wv.getWidth() / density;
+        float wvHeightDp = wv.getHeight() / density;
+        float scaleX = (viewportW > 0f && wvWidthDp > 0f) ? (wvWidthDp / viewportW) : 1f;
+        float scaleY = (viewportH > 0f && wvHeightDp > 0f) ? (wvHeightDp / viewportH) : 1f;
+
+        float screenX = webViewLeftOffset + clientX * scaleX;
+        float screenY = webViewTopOffset + clientY * scaleY;
+        return new float[] { screenX, screenY };
+    }
+
+    private void handleImageDragStartOnUiThread(
+        final String tabId,
+        final String imageUrl,
+        final String title,
+        final float clientX,
+        final float clientY,
+        final float viewportW,
+        final float viewportH
     ) {
         if (
             tabId == null ||
@@ -2092,351 +2110,149 @@ public class OrvixWebViewPlugin extends Plugin {
         ) {
             return;
         }
-        WebView rawWv = tabWebViews.get(tabId);
-        if (!(rawWv instanceof OrvixTabWebView)) return;
-        View bridgeWebView = getBridge() != null ? getBridge().getWebView() : null;
-        if (bridgeWebView == null || !(bridgeWebView.getParent() instanceof ViewGroup)) return;
+        WebView wv = tabWebViews.get(tabId);
+        View bridgeRaw = getBridge() != null ? getBridge().getWebView() : null;
+        if (wv == null || !(bridgeRaw instanceof WebView)) return;
 
-        removeImageDragOverlayOnUiThread();
+        final WebView bridgeWv = (WebView) bridgeRaw;
+        bridgeWv.setBackgroundColor(Color.TRANSPARENT);
 
-        OrvixTabWebView tabWebView = (OrvixTabWebView) rawWv;
         activeImageDragTabId = tabId;
         activeImageDragUrl = imageUrl;
         activeImageDragTitle = title;
-        activeImageDragPageUrl = rawWv.getUrl() != null && !rawWv.getUrl().isEmpty()
-            ? rawWv.getUrl()
+        activeImageDragPageUrl = wv.getUrl() != null && !wv.getUrl().isEmpty()
+            ? wv.getUrl()
             : tabCurrentUrls.get(tabId);
-        hoveredImageDragAction = null;
 
-        tabWebView.cancelChromiumTouchForImageDrag();
-        tabWebView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-
-        ViewGroup parent = (ViewGroup) bridgeWebView.getParent();
-        Context ctx = getContext();
-        imageDragOverlay = new FrameLayout(ctx);
-        imageDragOverlay.setClickable(false);
-        imageDragOverlay.setFocusable(false);
-        imageDragOverlay.setClipChildren(false);
-        imageDragOverlay.setClipToPadding(false);
-        parent.addView(
-            imageDragOverlay,
-            new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-        );
-        imageDragOverlay.bringToFront();
-
-        // Top-center floating glassmorphic action bar (#1E1E1E with subtle border)
-        imageDragDropBar = new LinearLayout(ctx);
-        imageDragDropBar.setOrientation(LinearLayout.HORIZONTAL);
-        imageDragDropBar.setGravity(Gravity.CENTER);
-        imageDragDropBar.setClipChildren(false);
-        imageDragDropBar.setClipToPadding(false);
-        int padH = dpToPx(16);
-        int padV = dpToPx(12);
-        imageDragDropBar.setPadding(padH, padV, padH, padV);
-
-        GradientDrawable barBg = new GradientDrawable();
-        barBg.setColor(Color.argb(232, 30, 30, 30));
-        barBg.setCornerRadius(dpToPx(28));
-        barBg.setStroke(dpToPx(1), Color.argb(46, 255, 255, 255));
-        imageDragDropBar.setBackground(barBg);
-        imageDragDropBar.setElevation(dpToPx(14));
-
-        FrameLayout.LayoutParams barLp = new FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.TOP | Gravity.CENTER_HORIZONTAL
-        );
-        int[] hostLoc = new int[2];
-        int[] overlayLoc = new int[2];
-        if (hostContainer != null) {
-            hostContainer.getLocationOnScreen(hostLoc);
-            parent.getLocationOnScreen(overlayLoc);
-            barLp.topMargin = Math.max(dpToPx(24), (hostLoc[1] - overlayLoc[1]) + dpToPx(18));
-        } else {
-            barLp.topMargin = dpToPx(56);
+        if (wv.getParent() != null) {
+            wv.getParent().requestDisallowInterceptTouchEvent(true);
         }
-        imageDragOverlay.addView(imageDragDropBar, barLp);
+        wv.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
 
-        imageDragZoneContainers.clear();
-        imageDragZoneCircles.clear();
-        imageDragZoneIcons.clear();
+        float[] coords = convertWebViewCoordsToScreenDp(wv, clientX, clientY, viewportW, viewportH);
+        String pageUrl = activeImageDragPageUrl != null ? activeImageDragPageUrl : "";
+        String js =
+            "(function(){" +
+            "try{document.documentElement.classList.add('orvix-image-drag-active');" +
+            "window.dispatchEvent(new CustomEvent('orvix:imageDrag',{detail:{" +
+            "phase:'start'," +
+            "imageUrl:" + JSONObjectQuote(imageUrl) + "," +
+            "title:" + JSONObjectQuote(title) + "," +
+            "pageUrl:" + JSONObjectQuote(pageUrl) + "," +
+            "x:" + String.format(Locale.US, "%.2f", coords[0]) + "," +
+            "y:" + String.format(Locale.US, "%.2f", coords[1]) +
+            "}}));}catch(e){}" +
+            "})();";
 
-        String[][] zones = new String[][] {
-            { "copy", "Copy" },
-            { "download", "Download" },
-            { "share", "Share" },
-        };
-        int circleSize = dpToPx(52);
-        int iconSize = dpToPx(22);
-        for (int i = 0; i < zones.length; i++) {
-            final String actionKey = zones[i][0];
-            final String labelText = zones[i][1];
-
-            LinearLayout zoneCol = new LinearLayout(ctx);
-            zoneCol.setOrientation(LinearLayout.VERTICAL);
-            zoneCol.setGravity(Gravity.CENTER);
-            zoneCol.setClipChildren(false);
-            zoneCol.setClipToPadding(false);
-            LinearLayout.LayoutParams colLp = new LinearLayout.LayoutParams(
-                dpToPx(72),
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            );
-            if (i > 0) colLp.leftMargin = dpToPx(10);
-            zoneCol.setLayoutParams(colLp);
-
-            FrameLayout circle = new FrameLayout(ctx);
-            GradientDrawable circleBg = new GradientDrawable();
-            circleBg.setShape(GradientDrawable.OVAL);
-            circleBg.setColor(Color.parseColor("#1E1E1E"));
-            circleBg.setStroke(dpToPx(1), Color.argb(48, 255, 255, 255));
-            circle.setBackground(circleBg);
-            circle.setElevation(dpToPx(6));
-            LinearLayout.LayoutParams circleLp = new LinearLayout.LayoutParams(circleSize, circleSize);
-            circle.setLayoutParams(circleLp);
-
-            DropActionIconView iconView = new DropActionIconView(ctx, actionKey);
-            FrameLayout.LayoutParams iconLp = new FrameLayout.LayoutParams(
-                iconSize,
-                iconSize,
-                Gravity.CENTER
-            );
-            circle.addView(iconView, iconLp);
-
-            TextView label = new TextView(ctx);
-            label.setText(labelText);
-            label.setTextColor(Color.parseColor("#E8EAED"));
-            label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-            label.setTypeface(Typeface.DEFAULT_BOLD);
-            label.setGravity(Gravity.CENTER);
-            LinearLayout.LayoutParams labelLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            );
-            labelLp.topMargin = dpToPx(6);
-            label.setLayoutParams(labelLp);
-
-            zoneCol.addView(circle);
-            zoneCol.addView(label);
-            imageDragDropBar.addView(zoneCol);
-
-            imageDragZoneContainers.put(actionKey, zoneCol);
-            imageDragZoneCircles.put(actionKey, circle);
-            imageDragZoneIcons.put(actionKey, iconView);
-        }
-
-        // Floating rounded thumbnail card following user's finger
-        int thumbSize = dpToPx(68);
-        imageDragThumbnailView = new ImageView(ctx);
-        imageDragThumbnailView.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        imageDragThumbnailView.setPadding(dpToPx(2), dpToPx(2), dpToPx(2), dpToPx(2));
-        imageDragThumbnailView.setClipToOutline(true);
-        GradientDrawable thumbBg = new GradientDrawable();
-        thumbBg.setColor(Color.parseColor("#1E1E1E"));
-        thumbBg.setCornerRadius(dpToPx(14));
-        thumbBg.setStroke(dpToPx(1.5f), Color.argb(90, 255, 255, 255));
-        imageDragThumbnailView.setBackground(thumbBg);
-        imageDragThumbnailView.setElevation(dpToPx(16));
-
-        FrameLayout.LayoutParams thumbLp = new FrameLayout.LayoutParams(thumbSize, thumbSize);
-        imageDragOverlay.addView(imageDragThumbnailView, thumbLp);
-
-        // Animate entrance
-        imageDragDropBar.setAlpha(0f);
-        imageDragDropBar.setTranslationY(-dpToPx(16));
-        imageDragDropBar.animate().alpha(1f).translationY(0f).setDuration(150).start();
-
-        imageDragThumbnailView.setScaleX(0.8f);
-        imageDragThumbnailView.setScaleY(0.8f);
-        imageDragThumbnailView.setAlpha(0f);
-        imageDragThumbnailView.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(130).start();
-
-        // Position at latest raw finger coordinate
-        float initialRawX = lastTouchRawX;
-        float initialRawY = lastTouchRawY;
-        if (initialRawX <= 0f && initialRawY <= 0f && hostContainer != null) {
-            float density = ctx.getResources().getDisplayMetrics().density;
-            int[] hcLoc = new int[2];
-            hostContainer.getLocationOnScreen(hcLoc);
-            initialRawX = hcLoc[0] + clientX * density;
-            initialRawY = hcLoc[1] + clientY * density;
-        }
-        updateImageDragPositionOnUiThread(initialRawX, initialRawY);
-
-        // Asynchronously load image thumbnail preview
-        final ImageView targetThumb = imageDragThumbnailView;
-        final String referer = activeImageDragPageUrl;
-        ioExecutor.execute(() -> {
-            try {
-                byte[] bytes = fetchImageBytes(imageUrl, referer);
-                if (bytes == null || bytes.length == 0) return;
-                BitmapFactory.Options boundsOpts = new BitmapFactory.Options();
-                boundsOpts.inJustDecodeBounds = true;
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.length, boundsOpts);
-                int sample = 1;
-                int maxDim = Math.max(boundsOpts.outWidth, boundsOpts.outHeight);
-                while (maxDim / sample > 240) {
-                    sample *= 2;
+        bridgeWv.evaluateJavascript(js, value ->
+            bridgeWv.postOnAnimation(() -> {
+                if (tabId.equals(activeImageDragTabId) && isContainerVisible && !overlayOpen) {
+                    bridgeWv.bringToFront();
                 }
-                BitmapFactory.Options decodeOpts = new BitmapFactory.Options();
-                decodeOpts.inSampleSize = Math.max(1, sample);
-                final Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, decodeOpts);
-                if (bmp == null) return;
-                mainHandler.post(() -> {
-                    if (imageDragThumbnailView == targetThumb && activeImageDragTabId != null) {
-                        targetThumb.setImageBitmap(bmp);
-                    } else {
-                        bmp.recycle();
-                    }
-                });
-            } catch (Exception ignored) {
-                // Keep subtle dark rounded placeholder card
-            }
-        });
+            })
+        );
     }
 
-    private void updateImageDragPositionOnUiThread(float rawX, float rawY) {
-        if (imageDragOverlay == null || imageDragThumbnailView == null) return;
-        int[] overlayLoc = new int[2];
-        imageDragOverlay.getLocationOnScreen(overlayLoc);
+    private void handleImageDragMoveOnUiThread(
+        final String tabId,
+        final float clientX,
+        final float clientY,
+        final float viewportW,
+        final float viewportH
+    ) {
+        if (tabId == null || !tabId.equals(activeImageDragTabId)) return;
+        WebView wv = tabWebViews.get(tabId);
+        View bridgeRaw = getBridge() != null ? getBridge().getWebView() : null;
+        if (wv == null || !(bridgeRaw instanceof WebView)) return;
 
-        int thumbW = imageDragThumbnailView.getLayoutParams().width;
-        int thumbH = imageDragThumbnailView.getLayoutParams().height;
-        float overlayW = imageDragOverlay.getWidth() > 0 ? imageDragOverlay.getWidth() : dpToPx(360);
-        float overlayH = imageDragOverlay.getHeight() > 0 ? imageDragOverlay.getHeight() : dpToPx(640);
-
-        float localFingerX = rawX - overlayLoc[0];
-        float localFingerY = rawY - overlayLoc[1];
-        float thumbX = Math.max(
-            dpToPx(8),
-            Math.min(overlayW - thumbW - dpToPx(8), localFingerX - thumbW * 0.5f)
-        );
-        float thumbY = Math.max(
-            dpToPx(8),
-            Math.min(overlayH - thumbH - dpToPx(8), localFingerY - thumbH - dpToPx(24))
-        );
-        imageDragThumbnailView.setTranslationX(thumbX);
-        imageDragThumbnailView.setTranslationY(thumbY);
-
-        // Hit-test both the finger point and the floating thumbnail center against the 3 drop targets
-        float thumbCenterRawX = overlayLoc[0] + thumbX + thumbW * 0.5f;
-        float thumbCenterRawY = overlayLoc[1] + thumbY + thumbH * 0.5f;
-        float hitRadiusPx = dpToPx(48);
-        String bestAction = null;
-        float bestDist = hitRadiusPx;
-        int[] circleLoc = new int[2];
-
-        for (Map.Entry<String, View> entry : imageDragZoneCircles.entrySet()) {
-            View circle = entry.getValue();
-            if (circle == null || circle.getWidth() <= 0) continue;
-            circle.getLocationOnScreen(circleLoc);
-            float cx = circleLoc[0] + circle.getWidth() * 0.5f;
-            float cy = circleLoc[1] + circle.getHeight() * 0.5f;
-            float dFinger = (float) Math.hypot(rawX - cx, rawY - cy);
-            float dThumb = (float) Math.hypot(thumbCenterRawX - cx, thumbCenterRawY - cy);
-            float dist = Math.min(dFinger, dThumb);
-            if (dist <= bestDist) {
-                bestDist = dist;
-                bestAction = entry.getKey();
-            }
-        }
-
-        if ((bestAction == null && hoveredImageDragAction != null) ||
-            (bestAction != null && !bestAction.equals(hoveredImageDragAction))) {
-            hoveredImageDragAction = bestAction;
-            if (bestAction != null && imageDragDropBar != null) {
-                imageDragDropBar.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-            }
-            for (Map.Entry<String, View> entry : imageDragZoneCircles.entrySet()) {
-                String key = entry.getKey();
-                View circle = entry.getValue();
-                LinearLayout col = imageDragZoneContainers.get(key);
-                DropActionIconView icon = imageDragZoneIcons.get(key);
-                boolean active = key.equals(bestAction);
-                int accent = getImageDragAccentColor(key);
-
-                if (circle != null) {
-                    GradientDrawable bg = new GradientDrawable();
-                    bg.setShape(GradientDrawable.OVAL);
-                    if (active) {
-                        bg.setColor(Color.argb(46, Color.red(accent), Color.green(accent), Color.blue(accent)));
-                        bg.setStroke(dpToPx(2), accent);
-                    } else {
-                        bg.setColor(Color.parseColor("#1E1E1E"));
-                        bg.setStroke(dpToPx(1), Color.argb(48, 255, 255, 255));
-                    }
-                    circle.setBackground(bg);
-                }
-                if (icon != null) {
-                    icon.setIconColor(active ? accent : Color.parseColor("#E8EAED"));
-                }
-                if (col != null) {
-                    col.animate()
-                        .scaleX(active ? 1.16f : 1.0f)
-                        .scaleY(active ? 1.16f : 1.0f)
-                        .setDuration(110)
-                        .start();
-                }
-            }
-        }
+        float[] coords = convertWebViewCoordsToScreenDp(wv, clientX, clientY, viewportW, viewportH);
+        String js =
+            "window.dispatchEvent(new CustomEvent('orvix:imageDrag',{detail:{" +
+            "phase:'move'," +
+            "x:" + String.format(Locale.US, "%.2f", coords[0]) + "," +
+            "y:" + String.format(Locale.US, "%.2f", coords[1]) +
+            "}}));";
+        ((WebView) bridgeRaw).evaluateJavascript(js, null);
     }
 
-    private void finishImageDragOnUiThread(boolean executeAction) {
-        String actionToRun = executeAction ? hoveredImageDragAction : null;
-        String tabId = activeImageDragTabId;
-        String imageUrl = activeImageDragUrl;
-        String imageTitle = activeImageDragTitle;
-        String pageUrl = activeImageDragPageUrl;
+    private void handleImageDragEndOnUiThread(
+        final String tabId,
+        final float clientX,
+        final float clientY,
+        final float viewportW,
+        final float viewportH,
+        final String imageUrl,
+        final boolean commit
+    ) {
+        if (tabId == null || !tabId.equals(activeImageDragTabId)) return;
+        WebView wv = tabWebViews.get(tabId);
+        View bridgeRaw = getBridge() != null ? getBridge().getWebView() : null;
+
+        float[] coords = wv != null
+            ? convertWebViewCoordsToScreenDp(wv, clientX, clientY, viewportW, viewportH)
+            : new float[] { 0f, 0f };
+        String resolvedUrl = (imageUrl != null && !imageUrl.isEmpty())
+            ? imageUrl
+            : (activeImageDragUrl != null ? activeImageDragUrl : "");
 
         lastImageDragEndedAtMs = SystemClock.uptimeMillis();
         activeImageDragTabId = null;
         activeImageDragUrl = null;
         activeImageDragTitle = null;
         activeImageDragPageUrl = null;
-        hoveredImageDragAction = null;
 
-        removeImageDragOverlayOnUiThread();
-
-        if (actionToRun == null || imageUrl == null || imageUrl.isEmpty()) {
-            return;
+        if (wv != null && wv.getParent() != null) {
+            wv.getParent().requestDisallowInterceptTouchEvent(false);
+        }
+        if (hostContainer != null && isContainerVisible) {
+            hostContainer.bringToFront();
         }
 
-        if ("download".equals(actionToRun)) {
-            String mime = resolveMimeType(imageUrl, "image/jpeg");
-            enqueueNativeDownload(
-                tabId,
-                imageUrl,
-                resolveUserAgentForTab(tabId),
-                null,
-                mime,
-                pageUrl,
-                -1L
-            );
-            showNativeToast("Downloading image...");
-        } else if ("copy".equals(actionToRun)) {
-            performCopyImageWithFallback(imageUrl, pageUrl, null);
-        } else if ("share".equals(actionToRun)) {
-            performShareImage(imageUrl, pageUrl, imageTitle, null);
+        if (bridgeRaw instanceof WebView) {
+            String js =
+                "(function(){" +
+                "try{document.documentElement.classList.remove('orvix-image-drag-active');" +
+                "window.dispatchEvent(new CustomEvent('orvix:imageDrag',{detail:{" +
+                "phase:'end'," +
+                "x:" + String.format(Locale.US, "%.2f", coords[0]) + "," +
+                "y:" + String.format(Locale.US, "%.2f", coords[1]) + "," +
+                "imageUrl:" + JSONObjectQuote(resolvedUrl) + "," +
+                "commit:" + (commit ? "true" : "false") +
+                "}}));}catch(e){}" +
+                "})();";
+            ((WebView) bridgeRaw).evaluateJavascript(js, null);
         }
     }
 
-    private void removeImageDragOverlayOnUiThread() {
-        activeImageDragTabId = null;
-        hoveredImageDragAction = null;
-        if (imageDragOverlay != null) {
-            ViewGroup parent = (ViewGroup) imageDragOverlay.getParent();
-            if (parent != null) {
-                parent.removeView(imageDragOverlay);
+    private void clearActiveImageDragOnUiThread(boolean dispatchCancelToReact) {
+        String prevTabId = activeImageDragTabId;
+        if (prevTabId != null) {
+            lastImageDragEndedAtMs = SystemClock.uptimeMillis();
+            WebView wv = tabWebViews.get(prevTabId);
+            if (wv != null && wv.getParent() != null) {
+                wv.getParent().requestDisallowInterceptTouchEvent(false);
             }
-            imageDragOverlay = null;
         }
-        imageDragDropBar = null;
-        imageDragThumbnailView = null;
-        imageDragZoneContainers.clear();
-        imageDragZoneCircles.clear();
-        imageDragZoneIcons.clear();
+        activeImageDragTabId = null;
+        activeImageDragUrl = null;
+        activeImageDragTitle = null;
+        activeImageDragPageUrl = null;
+
+        if (hostContainer != null && isContainerVisible) {
+            hostContainer.bringToFront();
+        }
+
+        if (dispatchCancelToReact) {
+            View bridgeRaw = getBridge() != null ? getBridge().getWebView() : null;
+            if (bridgeRaw instanceof WebView) {
+                String js =
+                    "(function(){" +
+                    "try{document.documentElement.classList.remove('orvix-image-drag-active');" +
+                    "window.dispatchEvent(new CustomEvent('orvix:imageDrag',{detail:{phase:'end',x:0,y:0,commit:false}}));" +
+                    "}catch(e){}})();";
+                ((WebView) bridgeRaw).evaluateJavascript(js, null);
+            }
+        }
     }
 
     private void resetTabScrollHideState(String tabId, boolean notifyIfNeeded) {
@@ -3909,9 +3725,9 @@ public class OrvixWebViewPlugin extends Plugin {
     }
 
     /**
-     * Registers ANTI_ADBLOCK_DOCUMENT_START_JS at true document-start via AndroidX WebViewCompat
-     * when available at runtime, so ad-global spoofs and bait-element shims execute before any
-     * inline page script runs.
+     * Registers ANTI_ADBLOCK_DOCUMENT_START_JS and IMAGE_DRAG_HELPER_JS at true document-start
+     * via AndroidX WebViewCompat when available at runtime, so ad-global spoofs, bait-element
+     * shims, and 300ms image drag detection are active before any page script executes.
      */
     private void attachDocumentStartAntiAdblockShim(WebView webView) {
         if (webView == null) return;
@@ -3936,9 +3752,15 @@ public class OrvixWebViewPlugin extends Plugin {
                     ANTI_ADBLOCK_DOCUMENT_START_JS,
                     Collections.singleton("*")
                 );
+                addDocStart.invoke(
+                    null,
+                    webView,
+                    IMAGE_DRAG_HELPER_JS,
+                    Collections.singleton("*")
+                );
             }
         } catch (Throwable ignored) {
-            // Fallback: onPageStarted & injectActiveScripts also evaluate ANTI_ADBLOCK_DOCUMENT_START_JS
+            // Fallback: onPageStarted & injectActiveScripts also evaluate both helpers
         }
     }
 
@@ -4662,7 +4484,7 @@ public class OrvixWebViewPlugin extends Plugin {
         getActivity().runOnUiThread(() -> {
             isContainerVisible = visible;
             if (!visible) {
-                removeImageDragOverlayOnUiThread();
+                clearActiveImageDragOnUiThread(true);
             }
             if (hostContainer != null) {
                 hostContainer.setVisibility(visible ? View.VISIBLE : View.GONE);
@@ -4784,7 +4606,7 @@ public class OrvixWebViewPlugin extends Plugin {
             wv.destroy();
         }
         if (tabId.equals(activeImageDragTabId)) {
-            removeImageDragOverlayOnUiThread();
+            clearActiveImageDragOnUiThread(true);
         }
         if (tabId.equals(activeTabId)) {
             activeTabId = null;
@@ -5433,7 +5255,7 @@ public class OrvixWebViewPlugin extends Plugin {
                 } catch (Exception ignored) {
                     copiedOk = false;
                 }
-                if (call == null && copiedOk) {
+                if (copiedOk && (call == null || (isContainerVisible && !overlayOpen))) {
                     showNativeToast("Image copied");
                 }
                 if (call != null) {
@@ -5979,7 +5801,7 @@ public class OrvixWebViewPlugin extends Plugin {
         ioExecutor.shutdownNow();
         if (getActivity() != null) {
             getActivity().runOnUiThread(() -> {
-                removeImageDragOverlayOnUiThread();
+                clearActiveImageDragOnUiThread(false);
                 for (WebView wv : tabWebViews.values()) {
                     wv.stopLoading();
                     wv.destroy();

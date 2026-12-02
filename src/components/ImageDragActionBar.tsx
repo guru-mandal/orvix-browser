@@ -52,6 +52,8 @@ const ACTION_ITEMS: Array<{
   },
 ];
 
+const HIT_PADDING_PX = 16;
+
 export function computeImageDragHitAction(
   clientX: number,
   clientY: number,
@@ -59,23 +61,38 @@ export function computeImageDragHitAction(
 ): ImageDragAction | null {
   const thumbCenterX = clientX;
   const thumbCenterY = Math.max(24, clientY - 58);
-  const hitRadius = 48;
   let best: ImageDragAction | null = null;
-  let bestDist = hitRadius;
+  let bestDist = Infinity;
 
   (['copy', 'download', 'share'] as ImageDragAction[]).forEach((action) => {
     const el = zoneRefs[action];
     if (!el) return;
     const rect = el.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
-    const cx = rect.left + rect.width * 0.5;
-    const cy = rect.top + rect.height * 0.5;
-    const dFinger = Math.hypot(clientX - cx, clientY - cy);
-    const dThumb = Math.hypot(thumbCenterX - cx, thumbCenterY - cy);
-    const dist = Math.min(dFinger, dThumb);
-    if (dist <= bestDist) {
-      bestDist = dist;
-      best = action;
+
+    const fingerHits =
+      clientX >= rect.left - HIT_PADDING_PX &&
+      clientX <= rect.right + HIT_PADDING_PX &&
+      clientY >= rect.top - HIT_PADDING_PX &&
+      clientY <= rect.bottom + HIT_PADDING_PX;
+
+    const thumbHits =
+      thumbCenterX >= rect.left - HIT_PADDING_PX &&
+      thumbCenterX <= rect.right + HIT_PADDING_PX &&
+      thumbCenterY >= rect.top - HIT_PADDING_PX &&
+      thumbCenterY <= rect.bottom + HIT_PADDING_PX;
+
+    if (fingerHits || thumbHits) {
+      const cx = rect.left + rect.width * 0.5;
+      const cy = rect.top + rect.height * 0.5;
+      const dist = Math.min(
+        Math.hypot(clientX - cx, clientY - cy),
+        Math.hypot(thumbCenterX - cx, thumbCenterY - cy)
+      );
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = action;
+      }
     }
   });
 
@@ -154,29 +171,33 @@ export const ImageDragActionBar: React.FC<ImageDragActionBarProps> = ({
       </motion.div>
 
       {/* Finger-Following Floating Image Thumbnail Preview */}
-      <motion.div
-        initial={{ opacity: 0, scale: 0.8 }}
-        animate={{ opacity: 1, scale: 1 }}
-        exit={{ opacity: 0, scale: 0.8 }}
-        transition={{ duration: 0.12 }}
+      <div
         style={{
           width: `${thumbSize}px`,
           height: `${thumbSize}px`,
           transform: `translate3d(${Math.round(clampedX)}px, ${Math.round(clampedY)}px, 0)`,
         }}
-        className="absolute top-0 left-0 rounded-2xl overflow-hidden bg-[#1E1E1E] border border-white/30 shadow-2xl ring-1 ring-black/50 flex items-center justify-center"
+        className="absolute top-0 left-0 will-change-transform"
       >
-        {!imgFailed ? (
-          <img
-            src={session.imageUrl}
-            alt={session.title || ''}
-            onError={() => setImgFailed(true)}
-            className="w-full h-full object-cover"
-          />
-        ) : (
-          <ImageIcon className="w-6 h-6 text-[#9AA0A6]" />
-        )}
-      </motion.div>
+        <motion.div
+          initial={{ opacity: 0, scale: 0.8 }}
+          animate={{ opacity: 1, scale: 1 }}
+          exit={{ opacity: 0, scale: 0.8 }}
+          transition={{ duration: 0.12 }}
+          className="w-full h-full rounded-2xl overflow-hidden bg-[#1E1E1E] border border-white/30 shadow-2xl ring-1 ring-black/50 flex items-center justify-center"
+        >
+          {!imgFailed ? (
+            <img
+              src={session.imageUrl}
+              alt={session.title || ''}
+              onError={() => setImgFailed(true)}
+              className="w-full h-full object-cover"
+            />
+          ) : (
+            <ImageIcon className="w-6 h-6 text-[#9AA0A6]" />
+          )}
+        </motion.div>
+      </div>
     </div>
   );
 };

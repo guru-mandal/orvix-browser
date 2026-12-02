@@ -1271,7 +1271,7 @@ export const WebViewport: React.FC<WebViewportProps> = ({
     return (
       <div
         ref={containerRef}
-        className={`relative flex-1 flex flex-col items-center justify-center overflow-hidden ${
+        className={`orvix-native-viewport-surface relative flex-1 flex flex-col items-center justify-center overflow-hidden ${
           isIncognito
             ? 'bg-[#140E24] text-violet-100'
             : 'bg-[#121516] text-[#E8EAED]'
@@ -1298,7 +1298,7 @@ export const WebViewport: React.FC<WebViewportProps> = ({
             </button>
           </div>
         ) : (
-          <div className="flex flex-col items-center gap-2.5 text-center px-6 opacity-60 select-none">
+          <div className="orvix-native-viewport-placeholder flex flex-col items-center gap-2.5 text-center px-6 opacity-60 select-none">
             <Globe className="w-7 h-7 text-emerald-400 animate-pulse" />
             <p className="text-xs font-mono truncate max-w-[260px]">{domain}</p>
           </div>

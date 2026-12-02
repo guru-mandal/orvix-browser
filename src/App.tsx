@@ -62,6 +62,7 @@ import {
   registerAppLifecycleCleanup,
   registerExternalUrlIntentListener,
   registerHardwareBackButton,
+  registerNativeImageDragEvents,
   registerNativeWebViewEvents,
   registerShieldEventListener,
   removeNativeDetectedMedia,
@@ -2216,6 +2217,20 @@ export default function App() {
     }
   }, []);
 
+  const executeImageDragAction = useCallback(
+    (action: ImageDragAction, imageUrl: string, pageUrl?: string, title?: string) => {
+      if (!imageUrl) return;
+      if (action === 'copy') {
+        handleCopyImage(imageUrl, pageUrl);
+      } else if (action === 'download') {
+        startFileDownload(imageUrl, false, { referer: pageUrl });
+      } else if (action === 'share') {
+        handleShareDraggedImage(imageUrl, pageUrl, title);
+      }
+    },
+    [handleCopyImage, handleShareDraggedImage, startFileDownload]
+  );
+
   const handlePreviewImageDragEnd = useCallback(
     (commit: boolean) => {
       const session = imageDragSessionRef.current;
@@ -2225,16 +2240,62 @@ export default function App() {
       setImageDragSession(null);
       setImageDragHoveredAction(null);
       if (!session || !action) return;
-      if (action === 'copy') {
-        handleCopyImage(session.imageUrl, session.pageUrl);
-      } else if (action === 'download') {
-        startFileDownload(session.imageUrl, false, { referer: session.pageUrl });
-      } else if (action === 'share') {
-        handleShareDraggedImage(session.imageUrl, session.pageUrl, session.title);
-      }
+      executeImageDragAction(action, session.imageUrl, session.pageUrl, session.title);
     },
-    [handleCopyImage, handleShareDraggedImage, startFileDownload]
+    [executeImageDragAction]
   );
+
+  useEffect(() => {
+    if (!imageDragSession && typeof document !== 'undefined') {
+      document.documentElement.classList.remove('orvix-image-drag-active');
+    }
+  }, [imageDragSession]);
+
+  useEffect(() => {
+    return registerNativeImageDragEvents({
+      onImageDragStart: ({ imageUrl, title, pageUrl, x, y }) => {
+        if (typeof document !== 'undefined') {
+          document.documentElement.classList.add('orvix-image-drag-active');
+        }
+        const session: ImageDragSession = {
+          imageUrl,
+          title,
+          pageUrl:
+            pageUrl ||
+            tabsRef.current.find((t) => t.id === activeTabIdRef.current)?.url,
+          clientX: x,
+          clientY: y,
+        };
+        imageDragSessionRef.current = session;
+        imageDragHoveredRef.current = null;
+        setImageDragSession(session);
+        setImageDragHoveredAction(null);
+      },
+      onImageDragMove: (x, y) => {
+        handlePreviewImageDragMove(x, y);
+      },
+      onImageDragEnd: (x, y, imageUrl, commit = true) => {
+        const session = imageDragSessionRef.current;
+        const resolvedUrl = imageUrl || session?.imageUrl || '';
+        const action = commit
+          ? computeImageDragHitAction(x, y, imageDragZoneRefs.current) ??
+            imageDragHoveredRef.current
+          : null;
+        imageDragSessionRef.current = null;
+        imageDragHoveredRef.current = null;
+        setImageDragSession(null);
+        setImageDragHoveredAction(null);
+        if (typeof document !== 'undefined') {
+          document.documentElement.classList.remove('orvix-image-drag-active');
+        }
+        if (!action || !resolvedUrl) return;
+        const fallbackPageUrl =
+          session?.pageUrl ||
+          tabsRef.current.find((t) => t.id === activeTabIdRef.current)?.url;
+        executeImageDragAction(action, resolvedUrl, fallbackPageUrl, session?.title);
+      },
+    });
+  }, [executeImageDragAction, handlePreviewImageDragMove]);
 
   const handleOpenDownload = useCallback(
     (item: DownloadItem) => {
@@ -2672,7 +2733,7 @@ export default function App() {
 
   return (
     <div
-      className={`h-dvh w-full flex flex-col overflow-hidden transition-colors duration-200 ${
+      className={`orvix-native-viewport-surface h-dvh w-full flex flex-col overflow-hidden transition-colors duration-200 ${
         effectiveIncognito
           ? 'bg-[#140E24] text-violet-50'
           : 'bg-[#F8FAFC] dark:bg-[#121516] text-slate-900 dark:text-[#E8EAED]'

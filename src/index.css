@@ -38,3 +38,16 @@
 .pt-safe {
   padding-top: env(safe-area-inset-top, 0px);
 }
+
+html.orvix-image-drag-active,
+html.orvix-image-drag-active body,
+html.orvix-image-drag-active #root,
+html.orvix-image-drag-active .orvix-native-viewport-surface {
+  background: transparent !important;
+  background-color: transparent !important;
+}
+
+html.orvix-image-drag-active .orvix-native-viewport-placeholder {
+  opacity: 0 !important;
+}
+
