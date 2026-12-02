@@ -151,39 +151,19 @@ public class OrvixWebViewPlugin extends Plugin {
     private static final String BLOB_DOWNLOAD_HELPER_JS =
         "(function(){" +
         "if(window.__ORVIX_DL_BRIDGE__)return;window.__ORVIX_DL_BRIDGE__=true;" +
-        "function sendBlobOrData(href,filename){" +
-        "if(!window.OrvixDownloadBridge||!href)return false;" +
-        "if(/^data:/i.test(href)){" +
-        "var m=href.match(/^data:([^;,]+)/i);" +
-        "window.OrvixDownloadBridge.saveBase64File(href,filename||'',m?m[1]:'application/octet-stream');" +
-        "return true;" +
-        "}" +
-        "if(/^blob:/i.test(href)){" +
-        "fetch(href).then(function(r){return r.blob();}).then(function(b){" +
-        "var reader=new FileReader();" +
-        "reader.onloadend=function(){" +
-        "if(typeof reader.result==='string'){" +
-        "window.OrvixDownloadBridge.saveBase64File(reader.result,filename||'',b.type||'application/octet-stream');" +
-        "}" +
-        "};" +
-        "reader.readAsDataURL(b);" +
-        "}).catch(function(){});" +
-        "return true;" +
-        "}" +
-        "return false;" +
-        "}" +
         "document.addEventListener('click',function(e){" +
-        "var a=e.target&&e.target.closest?e.target.closest('a[href]'):null;" +
-        "if(!a)return;" +
-        "var href=a.getAttribute('href')||a.href||'';" +
-        "if(/^(blob:|data:)/i.test(href)){" +
-        "if(sendBlobOrData(href,a.getAttribute('download')||'')){" +
+        "var a=e.target&&e.target.closest?e.target.closest('a[href]'):null;if(!a)return;" +
+        "var href=a.getAttribute('href')||a.href||'';var lower=href.toLowerCase();" +
+        "var path=lower.split('?')[0].split('#')[0];" +
+        "var ext=['.apk','.zip','.rar','.7z','.pdf','.mp3','.m4a','.aac','.wav','.mp4','.m4v','.mov','.mkv','.webm','.avi','.jpg','.jpeg','.png','.gif','.webp','.doc','.docx','.xls','.xlsx','.ppt','.pptx'];" +
+        "var directFile=ext.some(function(x){return path.endsWith(x);});" +
+        "var isBlobData=lower.indexOf('blob:')===0||lower.indexOf('data:')===0;" +
+        "if(!(isBlobData||a.hasAttribute('download')||directFile))return;" +
+        "var bridge=window.OrvixDownloadBridge;if(!bridge||typeof bridge.requestDownload!=='function')return;" +
+        "bridge.requestDownload(href,a.getAttribute('download')||'',a.getAttribute('type')||'');" +
         "e.preventDefault();" +
-        "}" +
-        "}" +
         "},true);" +
         "})();";
-
     private static final byte[] EMPTY_GIF_BYTES = new byte[] {
         71, 73, 70, 56, 57, 97, 1, 0, 1, 0, (byte) 128, 0, 0, 0, 0, 0,
         (byte) 255, (byte) 255, (byte) 255, 33, (byte) 249, 4, 1, 0, 0, 0, 0,
