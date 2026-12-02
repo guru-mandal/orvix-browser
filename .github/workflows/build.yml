@@ -50,6 +50,17 @@ jobs:
           cp android-native/OrvixStreamProxy.java android/app/src/main/java/com/mandal/orvix/OrvixStreamProxy.java
           cp android-native/MainActivity.java android/app/src/main/java/com/mandal/orvix/MainActivity.java
           npx cap sync android
+          node -e '
+            const fs = require("fs");
+            const gradlePath = "android/app/build.gradle";
+            let gradle = fs.readFileSync(gradlePath, "utf8");
+            const dependency = "implementation \"androidx.media3:media3-transformer:1.5.1\"";
+            if (!gradle.includes("androidx.media3:media3-transformer")) {
+              if (!/dependencies\\s*\\{/.test(gradle)) throw new Error("Android dependencies block not found");
+              gradle = gradle.replace(/dependencies\\s*\\{/, match => match + "\\n    " + dependency);
+              fs.writeFileSync(gradlePath, gradle, "utf8");
+            }
+          '
 
       - name: Configure AndroidManifest.xml permissions, default browser intent filters, and cleartext traffic
         run: |
