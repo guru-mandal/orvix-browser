@@ -1267,17 +1267,19 @@ public class OrvixWebViewPlugin extends Plugin {
                         boolean sameSite =
                             reqHost != null && pageHost != null && isSameSiteHost(reqHost, pageHost);
 
-                        // NEVER block whitelisted sites or first-party scripts/timers/XHR
-                        if (!pageWhitelisted && !sameSite) {
-                            if (
-                                (reqHost != null &&
-                                    (isHostInSet(reqHost, blockedDomains) ||
-                                        isHostInSet(reqHost, redirectDomains))) ||
-                                matchesUrlToken(reqUrl)
-                            ) {
-                                emitShieldBlocked(tabId, "ad", reqUrl);
-                                return buildBlockedStubResponse(reqUrl, request.getRequestHeaders());
-                            }
+                        // YouTube serves ad measurements from youtube.com itself. Block
+                        // only known ad endpoints before applying the normal same-site exemption.
+                        boolean youtubeAdRequest =
+                            !pageWhitelisted && isYouTubeAdRequest(reqUrl, pageHost);
+                        // Preserve legitimate first-party scripts, timers, XHR and media streams.
+                        if (youtubeAdRequest || (!pageWhitelisted && !sameSite && (
+                            (reqHost != null &&
+                                (isHostInSet(reqHost, blockedDomains) ||
+                                    isHostInSet(reqHost, redirectDomains))) ||
+                            matchesUrlToken(reqUrl)
+                        ))) {
+                            emitShieldBlocked(tabId, "ad", reqUrl);
+                            return buildBlockedStubResponse(reqUrl, request.getRequestHeaders());
                         }
                     }
 
@@ -4396,6 +4398,35 @@ public class OrvixWebViewPlugin extends Plugin {
             }
         }
         return false;
+    }
+
+    /**
+     * YouTube serves several ad and ad-measurement requests from youtube.com itself.
+     * The generic same-site exemption intentionally preserves first-party app scripts,
+     * but must not exempt these known ad-only endpoints. Do not block googlevideo
+     * videoplayback URLs here: those can be the actual video/audio stream.
+     */
+    private boolean isYouTubeAdRequest(String url, String pageHost) {
+        if (url == null || pageHost == null) return false;
+        String page = pageHost.toLowerCase(Locale.ROOT);
+        if (!(page.equals("youtube.com") || page.endsWith(".youtube.com"))) return false;
+        try {
+            Uri uri = Uri.parse(url);
+            String host = uri.getHost();
+            if (host == null) return false;
+            String h = host.toLowerCase(Locale.ROOT);
+            String path = uri.getPath() != null ? uri.getPath().toLowerCase(Locale.ROOT) : "";
+            if (!(h.equals("youtube.com") || h.endsWith(".youtube.com"))) return false;
+            return path.startsWith("/pagead/") ||
+                path.equals("/ptracking") ||
+                path.startsWith("/ptracking/") ||
+                path.equals("/api/stats/ads") ||
+                path.startsWith("/api/stats/ads/") ||
+                path.equals("/get_midroll_info") ||
+                path.startsWith("/get_midroll_info/");
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     private boolean isAdOrPopunderUrl(String url, String pageHost) {
