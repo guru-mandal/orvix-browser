@@ -51,7 +51,8 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({ source, onClos
     try {
       const comma = source.dataUrl.indexOf(',');
       const raw = comma >= 0 ? source.dataUrl.slice(comma + 1) : source.dataUrl;
-      const isBase64 = /^data:.*;base64,/i.test(source.dataUrl);\n      const decoded = isBase64 ? new TextDecoder().decode(Uint8Array.from(atob(raw), ch => ch.charCodeAt(0))) : decodeURIComponent(raw);
+      const isBase64 = /^data:.*;base64,/i.test(source.dataUrl);
+      const decoded = isBase64 ? new TextDecoder().decode(Uint8Array.from(atob(raw), ch => ch.charCodeAt(0))) : decodeURIComponent(raw);
       if (active) setText(decoded);
     } catch {
       if (active) setTextError('This text file could not be decoded.');
