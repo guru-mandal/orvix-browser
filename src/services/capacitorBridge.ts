@@ -1484,7 +1484,10 @@ export async function mergeNativeDashToMp4(options: {
   if (!plugin?.mergeDashToMp4) return null;
   try {
     const result = await plugin.mergeDashToMp4(options);
-    return result?.success ? result : { success: false, error: 'Export did not complete' };
+    if (result?.success === true) {
+      return { success: true, filename: result.filename, uri: result.uri, sizeBytes: result.sizeBytes };
+    }
+    return { success: false, error: 'Export did not complete' };
   } catch (error) {
     return { success: false, error: error instanceof Error ? error.message : 'DASH export failed' };
   }
