@@ -150,14 +150,14 @@ jobs:
                 "            </intent-filter>"
               ].join("\n");
 
-              if (!body.includes("android.intent.action.VIEW") || !body.includes("android:scheme=\"https\"")) {
+              if (!body.includes("android:scheme=" + String.fromCharCode(34) + "content" + String.fromCharCode(34)) || !body.includes("android:mimeType=" + String.fromCharCode(34) + "*/*" + String.fromCharCode(34))) {
                 body += viewIntentFilter;
               }
               if (!body.includes("android.intent.action.WEB_SEARCH")) {
                 body += webSearchIntentFilter;
               }
 
-              // Make Orvix appear in Android File Manager's "Open with" chooser.
+              // Make Orvix appear in Android File Manager Open with chooser.
               // Keep content:// and legacy file:// filters separate so local files
               // with any resolved MIME type (PDF, images, audio, video, APK, etc.) match.
               if (!body.includes("android:scheme=\\\"content\\\"") || !body.includes("android:mimeType=\\\"*/*\\\"")) {
