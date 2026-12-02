@@ -5023,7 +5023,7 @@ public class OrvixWebViewPlugin extends Plugin {
                 Composition composition = new Composition.Builder(sequence).build();
 
                 Map<String, String> requestHeaders = new HashMap<>();
-                if (!referer.isEmpty() && !referer.contains("\\r") && !referer.contains("\\n")) {
+                if (!referer.isEmpty() && !referer.contains("\r") && !referer.contains("\n")) {
                     requestHeaders.put("Referer", referer);
                     try {
                         Uri refererUri = Uri.parse(referer);
@@ -5035,14 +5035,14 @@ public class OrvixWebViewPlugin extends Plugin {
                         // Referer remains usable even if Origin cannot be derived.
                     }
                 }
-                if (!cookies.isEmpty() && !cookies.contains("\\r") && !cookies.contains("\\n")) {
+                if (!cookies.isEmpty() && !cookies.contains("\r") && !cookies.contains("\n")) {
                     requestHeaders.put("Cookie", cookies);
                 }
                 DefaultHttpDataSource.Factory httpDataSourceFactory =
                     new DefaultHttpDataSource.Factory()
                         .setAllowCrossProtocolRedirects(true)
                         .setDefaultRequestProperties(requestHeaders);
-                if (!userAgent.isEmpty() && !userAgent.contains("\\r") && !userAgent.contains("\\n")) {
+                if (!userAgent.isEmpty() && !userAgent.contains("\r") && !userAgent.contains("\n")) {
                     httpDataSourceFactory.setUserAgent(userAgent);
                 }
                 DefaultMediaSourceFactory mediaSourceFactory =
