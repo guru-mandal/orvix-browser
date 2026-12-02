@@ -7,7 +7,6 @@ import {
   Download,
   ExternalLink,
   Film,
-  Filter,
   Link2,
   Loader2,
   Maximize2,
@@ -91,7 +90,6 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
   backHandlerRef,
 }) => {
   const [filter, setFilter] = useState<MediaFilter>('all');
-  const [filterBarOpen, setFilterBarOpen] = useState(false);
   const [sortBy, setSortBy] = useState<MediaSort>('latest');
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
   const [selectMode, setSelectMode] = useState(false);
@@ -499,21 +497,7 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
             )}
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => setFilterBarOpen((prev) => !prev)}
-              aria-label="Filter media type"
-              title="Filter (All / Audio / Video)"
-              className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors ${
-                filterBarOpen || filter !== 'all'
-                  ? 'bg-emerald-500/20 text-emerald-400'
-                  : 'text-[#C4C7C5] hover:text-white hover:bg-white/10'
-              }`}
-            >
-              <Filter className="w-[17px] h-[17px]" />
-            </button>
-          </div>
+          <div className="shrink-0" />
         </div>
 
         {/* Subtitle + RESET Row (exact 1DM rhythm) */}
