@@ -4658,7 +4658,11 @@ public class OrvixWebViewPlugin extends Plugin {
                 if (shouldReload) {
                     String currentUrl = wv.getUrl();
                     if (currentUrl != null && !currentUrl.isEmpty() && !"about:blank".equalsIgnoreCase(currentUrl)) {
-                        wv.reload();
+                        // Re-issue the current navigation after changing the UA. This makes
+                        // Chromium negotiate the document again using the selected desktop/mobile
+                        // identity instead of relying on a renderer reload with stale navigation state.
+                        wv.stopLoading();
+                        wv.loadUrl(currentUrl);
                     }
                 }
             }

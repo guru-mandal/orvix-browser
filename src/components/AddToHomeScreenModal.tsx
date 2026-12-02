@@ -146,7 +146,7 @@ export const AddToHomeScreenModal: React.FC<AddToHomeScreenModalProps> = ({
             />
             <p className="mt-1.5 text-[11px] text-slate-500 dark:text-[#9AA0A6]">
               {isWebPage
-                ? 'Pins this website to your Quick Shortcuts row and Home screen shortcuts.'
+                ? 'Adds this website as an icon on your phone's Android Home screen. Tapping it opens the site in Orvix Browser.'
                 : 'Installs Orvix Browser on your device Home screen for one-tap launch.'}
             </p>
           </div>

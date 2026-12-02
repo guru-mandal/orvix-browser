@@ -56,7 +56,7 @@ import javax.crypto.spec.SecretKeySpec;
 public class OrvixDownloadService extends Service {
 
     public static final String CHANNEL_ID = "orvix_downloads";
-    public static final String CHANNEL_NAME = "Orvix Downloads";
+    public static final String CHANNEL_NAME = "Orvix Download Manager";
 
     public static final String ACTION_START = "com.mandal.orvix.action.DOWNLOAD_START";
     public static final String ACTION_PAUSE = "com.mandal.orvix.action.DOWNLOAD_PAUSE";
@@ -73,6 +73,10 @@ public class OrvixDownloadService extends Service {
     public static final String EXTRA_REFERER = "download_referer";
     public static final String EXTRA_CONTENT_LENGTH = "download_content_length";
     public static final String EXTRA_CONTENT_URI = "download_content_uri";
+    public static final String EXTRA_NOTIFICATION_ID = "download_notification_id";
+    public static final String EXTRA_CREATED_AT = "download_created_at";
+    public static final String EXTRA_ETAG = "download_etag";
+    public static final String EXTRA_LAST_MODIFIED = "download_last_modified";
 
     private static final int MAX_REDIRECTS = 10;
     private static final int BUFFER_SIZE = 16 * 1024;
@@ -89,6 +93,7 @@ public class OrvixDownloadService extends Service {
     private static final class DownloadTask {
         final String id;
         final int notificationId;
+        volatile long createdAt = System.currentTimeMillis();
         volatile String url;
         volatile String filename;
         volatile String mimeType;
@@ -98,7 +103,10 @@ public class OrvixDownloadService extends Service {
         volatile long totalBytes;
         volatile long downloadedBytes;
         volatile long speedBps;
+        volatile String etag;
+        volatile String lastModified;
         volatile String status; // active | paused | completed | canceled | failed
+        volatile String errorMessage;
         volatile File tempFile;
         volatile Uri savedUri;
         final AtomicBoolean pauseRequested = new AtomicBoolean(false);
@@ -153,6 +161,18 @@ public class OrvixDownloadService extends Service {
         String action = intent.getAction();
         String id = intent.getStringExtra(EXTRA_ID);
 
+        // Notification actions use a foreground-service PendingIntent on Android 8+.
+        // Re-enter foreground immediately so Android does not reject the service start.
+        if (ACTION_PAUSE.equals(action) || ACTION_RESUME.equals(action) || ACTION_CANCEL.equals(action)) {
+            DownloadTask actionTask = id != null ? tasks.get(id) : null;
+            if (actionTask == null && id != null) {
+                actionTask = restoreTaskFromAction(intent, id);
+            }
+            if (actionTask != null) {
+                promoteToForeground(actionTask.notificationId, buildOngoingNotification(actionTask));
+            }
+        }
+
         if (ACTION_START.equals(action)) {
             handleStartDownload(intent, id);
         } else if (ACTION_PAUSE.equals(action) && id != null) {
@@ -160,7 +180,7 @@ public class OrvixDownloadService extends Service {
         } else if (ACTION_RESUME.equals(action) && id != null) {
             handleResumeDownload(id);
         } else if (ACTION_CANCEL.equals(action) && id != null) {
-            handleCancelDownload(id);
+            handleCancelDownload(id, intent.getIntExtra(EXTRA_NOTIFICATION_ID, -1));
         } else if (ACTION_NOTIFY_COMPLETED.equals(action)) {
             String filename = intent.getStringExtra(EXTRA_FILENAME);
             String mimeType = intent.getStringExtra(EXTRA_MIME_TYPE);
@@ -181,19 +201,18 @@ public class OrvixDownloadService extends Service {
 
     private void ensureNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && notificationManager != null) {
-            NotificationChannel existing = notificationManager.getNotificationChannel(CHANNEL_ID);
-            if (existing == null) {
-                NotificationChannel channel = new NotificationChannel(
-                    CHANNEL_ID,
-                    CHANNEL_NAME,
-                    NotificationManager.IMPORTANCE_LOW
-                );
-                channel.setDescription("Orvix Browser file downloads and live progress");
-                channel.setSound(null, null);
-                channel.enableVibration(false);
-                channel.setShowBadge(false);
-                notificationManager.createNotificationChannel(channel);
-            }
+            NotificationChannel channel = new NotificationChannel(
+                CHANNEL_ID,
+                CHANNEL_NAME,
+                NotificationManager.IMPORTANCE_LOW
+            );
+            channel.setDescription("Orvix Download Manager file downloads and live progress");
+            channel.setSound(null, null);
+            channel.enableVibration(false);
+            channel.setShowBadge(false);
+            // Re-registering the same channel ID updates its app-controlled name/description
+            // while Android preserves the user's channel importance and alert preferences.
+            notificationManager.createNotificationChannel(channel);
         }
     }
 
@@ -282,6 +301,7 @@ public class OrvixDownloadService extends Service {
         if ("completed".equals(task.status)) return;
         task.pauseRequested.set(false);
         task.cancelRequested.set(false);
+        task.errorMessage = null;
         task.status = "active";
         Notification resumedNotif = buildOngoingNotification(task);
         promoteToForeground(task.notificationId, resumedNotif);
@@ -289,23 +309,70 @@ public class OrvixDownloadService extends Service {
         startTaskExecution(task);
     }
 
-    private void handleCancelDownload(String id) {
-        DownloadTask task = tasks.remove(id);
+    private void handleCancelDownload(String id, int fallbackNotificationId) {
+        DownloadTask task = tasks.get(id);
         if (task == null) {
+            // Also clear stale notifications created by older app versions whose
+            // PendingIntent did not carry enough data to reconstruct the task.
+            if (fallbackNotificationId > 0 && notificationManager != null) {
+                notificationManager.cancel(fallbackNotificationId);
+            }
             stopIfIdle();
             return;
         }
+
+        // Set cancellation before removing the task so the worker can never
+        // observe a missing task and later publish a stale paused notification.
         task.cancelRequested.set(true);
         task.pauseRequested.set(false);
         task.speedBps = 0L;
         task.status = "canceled";
-        cleanupTempFile(task);
-        demoteForegroundIfMatches(task.notificationId);
+        tasks.remove(id, task);
+        clearHlsResumeState(task);
+
+        // If a worker owns the file descriptor, let its finally block close it
+        // before deleting the partial file. Idle/paused tasks can be deleted now.
+        if (!task.running.get()) {
+            cleanupTempFile(task);
+        }
         if (notificationManager != null) {
             notificationManager.cancel(task.notificationId);
         }
+        demoteForegroundIfMatches(task.notificationId);
         emitTaskState(task);
         stopIfIdle();
+    }
+
+    private DownloadTask restoreTaskFromAction(Intent intent, String id) {
+        String url = intent.getStringExtra(EXTRA_URL);
+        if (url == null || url.trim().isEmpty()) return null;
+
+        int notificationId = intent.getIntExtra(
+            EXTRA_NOTIFICATION_ID,
+            notificationIdSeed.incrementAndGet()
+        );
+        String filename = sanitizeFilename(intent.getStringExtra(EXTRA_FILENAME));
+        String mimeType = intent.getStringExtra(EXTRA_MIME_TYPE);
+        String userAgent = intent.getStringExtra(EXTRA_USER_AGENT);
+        String cookies = intent.getStringExtra(EXTRA_COOKIE);
+        String referer = intent.getStringExtra(EXTRA_REFERER);
+        long contentLength = intent.getLongExtra(EXTRA_CONTENT_LENGTH, -1L);
+
+        DownloadTask restored = new DownloadTask(
+            id, notificationId, url, filename, mimeType, userAgent, cookies, referer, contentLength
+        );
+        restored.createdAt = intent.getLongExtra(EXTRA_CREATED_AT, System.currentTimeMillis());
+        restored.etag = intent.getStringExtra(EXTRA_ETAG);
+        restored.lastModified = intent.getStringExtra(EXTRA_LAST_MODIFIED);
+        String prefix = isHlsPlaylistDownload(url, mimeType, filename)
+            ? "orvix_hls_" : "orvix_part_";
+        restored.tempFile = new File(
+            getCacheDir(),
+            prefix + id.replaceAll("[^a-zA-Z0-9_-]", "_") + ".tmp"
+        );
+        restored.downloadedBytes = restored.tempFile.exists() ? restored.tempFile.length() : 0L;
+        tasks.put(id, restored);
+        return restored;
     }
 
     private void startTaskExecution(final DownloadTask task) {
@@ -335,35 +402,43 @@ public class OrvixDownloadService extends Service {
 
             boolean appendMode = false;
             if (code == HttpURLConnection.HTTP_PARTIAL) {
+                String contentRange = conn.getHeaderField("Content-Range");
+                String expectedRangeStart = "bytes " + existingLength + "-";
+                if (contentRange == null || !contentRange.toLowerCase(Locale.ROOT).startsWith(expectedRangeStart)) {
+                    throw new IllegalStateException("Server returned an invalid resume range");
+                }
                 appendMode = true;
                 long remaining = getContentLengthCompat(conn);
                 if (remaining > 0) {
                     task.totalBytes = existingLength + remaining;
                 }
             } else if (code >= 200 && code < 300) {
+                if (existingLength > 0L) {
+                    throw new IllegalStateException(
+                        "Server ignored the resume Range request. Partial file preserved; this server may not support resume."
+                    );
+                }
                 appendMode = false;
-                existingLength = 0L;
-                task.downloadedBytes = 0L;
                 long len = getContentLengthCompat(conn);
                 if (len > 0) {
                     task.totalBytes = len;
                 }
             } else if (code == 416 && existingLength > 0) {
-                // Range Not Satisfiable — retry cleanly from byte 0
-                conn.disconnect();
-                existingLength = 0L;
-                task.downloadedBytes = 0L;
-                conn = openConnectionFollowingRedirects(task, 0L);
-                code = conn.getResponseCode();
-                if (code < 200 || code >= 300) {
-                    throw new IllegalStateException("HTTP " + code);
-                }
-                long len = getContentLengthCompat(conn);
-                if (len > 0) {
-                    task.totalBytes = len;
-                }
+                String contentRange = conn.getHeaderField("Content-Range");
+                throw new IllegalStateException(
+                    "Server rejected resume range (" + (contentRange != null ? contentRange : "HTTP 416") + "). Partial file preserved."
+                );
             } else {
                 throw new IllegalStateException("HTTP " + code);
+            }
+
+            String responseEtag = conn.getHeaderField("ETag");
+            if (responseEtag != null && !responseEtag.trim().isEmpty() && !responseEtag.trim().startsWith("W/")) {
+                task.etag = responseEtag.trim();
+            }
+            String responseLastModified = conn.getHeaderField("Last-Modified");
+            if (responseLastModified != null && !responseLastModified.trim().isEmpty()) {
+                task.lastModified = responseLastModified.trim();
             }
 
             String serverMime = conn.getContentType();
@@ -453,6 +528,7 @@ public class OrvixDownloadService extends Service {
             task.speedBps = 0L;
             task.status = "completed";
             cleanupTempFile(task);
+            clearHlsResumeState(task);
             tasks.remove(task.id);
 
             demoteForegroundIfMatches(task.notificationId);
@@ -468,6 +544,7 @@ public class OrvixDownloadService extends Service {
             if (!task.cancelRequested.get() && !task.pauseRequested.get()) {
                 task.speedBps = 0L;
                 task.status = "failed";
+                task.errorMessage = e.getMessage();
                 demoteForegroundIfMatches(task.notificationId);
                 notifySafely(task.notificationId, buildFailedNotification(task));
                 emitTaskState(task);
@@ -489,6 +566,11 @@ public class OrvixDownloadService extends Service {
             task.running.set(false);
             if (task.cancelRequested.get()) {
                 cleanupTempFile(task);
+                clearHlsResumeState(task);
+            } else if ("active".equals(task.status) && !task.pauseRequested.get()) {
+                // A rapid Resume can arrive just before this worker clears its running flag.
+                // Re-check after clearing the flag so the task cannot remain active but idle.
+                startTaskExecution(task);
             }
             promoteAnotherActiveOrStopForeground();
         }
@@ -518,12 +600,9 @@ public class OrvixDownloadService extends Service {
                     "orvix_hls_" + task.id.replaceAll("[^a-zA-Z0-9_-]", "_") + ".tmp"
                 );
             }
-            if (task.tempFile.exists()) {
-                //noinspection ResultOfMethodCallIgnored
-                task.tempFile.delete();
-            }
 
-            task.downloadedBytes = 0L;
+            // Keep the merged partial file and continue from the last fully written segment.
+            task.downloadedBytes = task.tempFile.exists() ? task.tempFile.length() : 0L;
             task.totalBytes = -1L;
             notifySafely(task.notificationId, buildOngoingNotification(task));
             emitTaskState(task);
@@ -613,21 +692,32 @@ public class OrvixDownloadService extends Service {
                 aesKeyBytes = fetchBytesWithHeaders(task, keyUri);
             }
 
-            fos = new FileOutputStream(task.tempFile, false);
+            android.content.SharedPreferences hlsPrefs = getSharedPreferences("orvix_hls_resume", MODE_PRIVATE);
+            String hlsKey = task.id.replaceAll("[^a-zA-Z0-9_-]", "_");
+            int nextSegment = hlsPrefs.getInt("next_" + hlsKey, 0);
+            if (nextSegment < 0 || nextSegment > segmentUrls.size()) {
+                nextSegment = 0;
+                task.downloadedBytes = 0L;
+                if (task.tempFile.exists()) task.tempFile.delete();
+                hlsPrefs.edit().remove("next_" + hlsKey).remove("init_" + hlsKey).apply();
+            }
+            fos = new FileOutputStream(task.tempFile, true);
             long lastReportTime = System.currentTimeMillis();
             long bytesSinceLastReport = 0L;
 
-            if (initMapUrl != null && !initMapUrl.isEmpty()) {
+            if (nextSegment == 0 && initMapUrl != null && !initMapUrl.isEmpty() && !hlsPrefs.getBoolean("init_" + hlsKey, false)) {
                 byte[] initBytes = fetchBytesWithHeaders(task, initMapUrl);
                 if (initBytes != null && initBytes.length > 0) {
                     fos.write(initBytes);
                     task.downloadedBytes += initBytes.length;
                     bytesSinceLastReport += initBytes.length;
+                    fos.flush();
+                    hlsPrefs.edit().putBoolean("init_" + hlsKey, true).apply();
                 }
             }
 
             int totalSegments = segmentUrls.size();
-            for (int i = 0; i < totalSegments; i++) {
+            for (int i = nextSegment; i < totalSegments; i++) {
                 if (task.cancelRequested.get()) {
                     return;
                 }
@@ -650,6 +740,9 @@ public class OrvixDownloadService extends Service {
                     task.downloadedBytes += segBytes.length;
                     bytesSinceLastReport += segBytes.length;
                 }
+                // Persist only after a complete segment has been appended to disk.
+                fos.flush();
+                hlsPrefs.edit().putInt("next_" + hlsKey, i + 1).apply();
 
                 // Estimate total merged size dynamically for smooth progress bar
                 long avgPerSeg = task.downloadedBytes / Math.max(1L, (long) (i + 1));
@@ -673,6 +766,14 @@ public class OrvixDownloadService extends Service {
             if (task.cancelRequested.get()) {
                 return;
             }
+            if (task.pauseRequested.get()) {
+                task.speedBps = 0L;
+                task.status = "paused";
+                fos.flush();
+                notifySafely(task.notificationId, buildOngoingNotification(task));
+                emitTaskState(task);
+                return;
+            }
 
             Uri savedUri = publishTempFileToDownloads(task);
             task.savedUri = savedUri;
@@ -680,6 +781,7 @@ public class OrvixDownloadService extends Service {
             task.speedBps = 0L;
             task.status = "completed";
             cleanupTempFile(task);
+            clearHlsResumeState(task);
             tasks.remove(task.id);
 
             demoteForegroundIfMatches(task.notificationId);
@@ -708,9 +810,20 @@ public class OrvixDownloadService extends Service {
             task.running.set(false);
             if (task.cancelRequested.get()) {
                 cleanupTempFile(task);
+            } else if ("active".equals(task.status) && !task.pauseRequested.get()) {
+                // A rapid Resume can arrive just before this worker clears its running flag.
+                // Re-check after clearing the flag so the task cannot remain active but idle.
+                startTaskExecution(task);
             }
             promoteAnotherActiveOrStopForeground();
         }
+    }
+
+    private void clearHlsResumeState(DownloadTask task) {
+        if (task == null || task.id == null) return;
+        String key = task.id.replaceAll("[^a-zA-Z0-9_-]", "_");
+        getSharedPreferences("orvix_hls_resume", MODE_PRIVATE)
+            .edit().remove("next_" + key).remove("init_" + key).apply();
     }
 
     private String fetchTextWithHeaders(DownloadTask task, String targetUrl) throws Exception {
@@ -899,8 +1012,16 @@ public class OrvixDownloadService extends Service {
                 conn.setRequestProperty("Referer", task.referer);
             }
             conn.setRequestProperty("Accept", "*/*");
+            // Byte offsets must refer to the exact stored representation, not a gzip variant.
+            conn.setRequestProperty("Accept-Encoding", "identity");
             if (resumeFromByte > 0) {
                 conn.setRequestProperty("Range", "bytes=" + resumeFromByte + "-");
+                // Protect resume against a resource changing between Pause and Resume.
+                if (task.etag != null && !task.etag.isEmpty()) {
+                    conn.setRequestProperty("If-Range", task.etag);
+                } else if (task.lastModified != null && !task.lastModified.isEmpty()) {
+                    conn.setRequestProperty("If-Range", task.lastModified);
+                }
             }
 
             int status = conn.getResponseCode();
@@ -1028,12 +1149,12 @@ public class OrvixDownloadService extends Service {
         String toggleLabel = isPaused ? "Resume" : "Pause";
         PendingIntent togglePi = createServiceActionPendingIntent(
             toggleAction,
-            task.id,
+            task,
             task.notificationId * 10 + 1
         );
         PendingIntent cancelPi = createServiceActionPendingIntent(
             ACTION_CANCEL,
-            task.id,
+            task,
             task.notificationId * 10 + 2
         );
 
@@ -1041,7 +1162,9 @@ public class OrvixDownloadService extends Service {
             .setSmallIcon(getNotificationSmallIcon())
             .setContentTitle(task.filename)
             .setContentText(progressLine)
-            .setSubText("Orvix Browser")
+            .setSubText("Orvix Download Manager")
+            .setWhen(task.createdAt)
+            .setShowWhen(true)
             .setContentIntent(openDownloadsIntent)
             .setOnlyAlertOnce(true)
             .setOngoing(!isPaused)
@@ -1087,8 +1210,8 @@ public class OrvixDownloadService extends Service {
         return new NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(getNotificationSmallIcon())
             .setContentTitle(filename)
-            .setContentText("Download complete • Orvix Browser")
-            .setSubText("Orvix Browser")
+            .setContentText("Download complete • Orvix Download Manager")
+            .setSubText("Orvix Download Manager")
             .setContentIntent(contentIntent)
             .setOngoing(false)
             .setAutoCancel(true)
@@ -1101,20 +1224,24 @@ public class OrvixDownloadService extends Service {
         PendingIntent openDownloadsIntent = createOpenDownloadsPendingIntent(task.notificationId);
         PendingIntent resumePi = createServiceActionPendingIntent(
             ACTION_RESUME,
-            task.id,
+            task,
             task.notificationId * 10 + 3
         );
         PendingIntent cancelPi = createServiceActionPendingIntent(
             ACTION_CANCEL,
-            task.id,
+            task,
             task.notificationId * 10 + 4
         );
 
         return new NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(getNotificationSmallIcon())
             .setContentTitle(task.filename)
-            .setContentText("Download paused/failed • Orvix Browser")
-            .setSubText("Orvix Browser")
+            .setContentText(
+                task.errorMessage != null && !task.errorMessage.trim().isEmpty()
+                    ? task.errorMessage.substring(0, Math.min(180, task.errorMessage.length()))
+                    : "Download paused/failed • Orvix Download Manager"
+            )
+            .setSubText("Orvix Download Manager")
             .setContentIntent(openDownloadsIntent)
             .setOngoing(false)
             .setAutoCancel(true)
@@ -1139,18 +1266,30 @@ public class OrvixDownloadService extends Service {
 
     private PendingIntent createServiceActionPendingIntent(
         String action,
-        String downloadId,
+        DownloadTask task,
         int requestCode
     ) {
         Intent actionIntent = new Intent(this, OrvixDownloadService.class);
         actionIntent.setAction(action);
-        actionIntent.putExtra(EXTRA_ID, downloadId);
-        return PendingIntent.getService(
-            this,
-            requestCode,
-            actionIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
-        );
+        actionIntent.putExtra(EXTRA_ID, task.id);
+        actionIntent.putExtra(EXTRA_URL, task.url);
+        actionIntent.putExtra(EXTRA_FILENAME, task.filename);
+        actionIntent.putExtra(EXTRA_MIME_TYPE, task.mimeType);
+        actionIntent.putExtra(EXTRA_USER_AGENT, task.userAgent);
+        actionIntent.putExtra(EXTRA_COOKIE, task.cookies);
+        actionIntent.putExtra(EXTRA_REFERER, task.referer);
+        actionIntent.putExtra(EXTRA_CONTENT_LENGTH, task.totalBytes);
+        actionIntent.putExtra(EXTRA_NOTIFICATION_ID, task.notificationId);
+        actionIntent.putExtra(EXTRA_CREATED_AT, task.createdAt);
+        actionIntent.putExtra(EXTRA_ETAG, task.etag);
+        actionIntent.putExtra(EXTRA_LAST_MODIFIED, task.lastModified);
+        // Unique data URI prevents Android from ever aliasing two action PendingIntents.
+        actionIntent.setData(Uri.parse("orvix-download://" + Uri.encode(task.id) + "/" + action));
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            return PendingIntent.getForegroundService(this, requestCode, actionIntent, flags);
+        }
+        return PendingIntent.getService(this, requestCode, actionIntent, flags);
     }
 
     private int getNotificationSmallIcon() {

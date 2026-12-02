@@ -2424,8 +2424,8 @@ export default function App() {
         return;
       }
 
-      // Keep an in-browser fallback even when the Android launcher refuses pin requests.
-      const savedInOrvix = pinSiteToShortcuts(customTitle);
+      // Add to Home Screen is an Android launcher action only.
+      // In-browser Speed Dial tiles are created by the separate Add to Shortcut action.
       let faviconUrl = '';
       try {
         const hostname = new URL(activeTab.url).hostname;
@@ -2441,10 +2441,8 @@ export default function App() {
       }).then((launcherPinned) => {
         if (launcherPinned) {
           showToast(`Launcher shortcut request sent for "${customTitle}"`);
-        } else if (savedInOrvix) {
-          showToast(`Launcher unavailable — saved "${customTitle}" in Orvix Home`);
         } else {
-          showToast('Unable to add this shortcut');
+          showToast('Android launcher shortcut is not supported on this device');
         }
       });
     },
