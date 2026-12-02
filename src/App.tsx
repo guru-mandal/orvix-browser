@@ -643,12 +643,14 @@ export default function App() {
             ? {
                 ...t,
                 desktopSite: nextDesktop,
-                reloadKey: hasNativeOrvixWebView() ? t.reloadKey : t.reloadKey + 1,
+                // Re-open the native WebView with the newly selected User-Agent.
+                // This avoids relying on a settings-only refresh that can leave the
+                // current document rendered with its previous mobile/desktop identity.
+                reloadKey: t.reloadKey + 1,
               }
             : t
         )
       );
-      void setNativeTabDesktopMode(currentTab.id, nextDesktop, true);
     }
 
     setSettings((prev) => ({
@@ -2935,6 +2937,14 @@ export default function App() {
             onReopenClosedTab={handleReopenClosedTab}
             onNewTab={handleNewTab}
             onOpenAddToHomeScreen={() => setAddToHomeOpen(true)}
+            onAddShortcut={() => {
+              const added = pinSiteToShortcuts(activeTab?.title ?? '');
+              if (added) {
+                showToast('Added to Orvix Home shortcuts');
+              } else {
+                showToast('Open a website before adding a shortcut');
+              }
+            }}
             onToggleDesktopSite={handleToggleDesktopSite}
             onToggleAdBlock={() => {
               const next = !settings.adBlockEnabled;
