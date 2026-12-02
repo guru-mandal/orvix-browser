@@ -98,6 +98,8 @@ public class OrvixDownloadService extends Service {
         volatile long totalBytes;
         volatile long downloadedBytes;
         volatile long speedBps;
+        volatile String etag;
+        volatile String lastModified;
         volatile String status; // active | paused | completed | canceled | failed
         volatile File tempFile;
         volatile Uri savedUri;
@@ -335,6 +337,11 @@ public class OrvixDownloadService extends Service {
 
             boolean appendMode = false;
             if (code == HttpURLConnection.HTTP_PARTIAL) {
+                String contentRange = conn.getHeaderField("Content-Range");
+                String expectedRangeStart = "bytes " + existingLength + "-";
+                if (contentRange == null || !contentRange.toLowerCase(Locale.ROOT).startsWith(expectedRangeStart)) {
+                    throw new IllegalStateException("Server returned an invalid resume range");
+                }
                 appendMode = true;
                 long remaining = getContentLengthCompat(conn);
                 if (remaining > 0) {
@@ -364,6 +371,15 @@ public class OrvixDownloadService extends Service {
                 }
             } else {
                 throw new IllegalStateException("HTTP " + code);
+            }
+
+            String responseEtag = conn.getHeaderField("ETag");
+            if (responseEtag != null && !responseEtag.trim().isEmpty() && !responseEtag.trim().startsWith("W/")) {
+                task.etag = responseEtag.trim();
+            }
+            String responseLastModified = conn.getHeaderField("Last-Modified");
+            if (responseLastModified != null && !responseLastModified.trim().isEmpty()) {
+                task.lastModified = responseLastModified.trim();
             }
 
             String serverMime = conn.getContentType();
@@ -489,6 +505,10 @@ public class OrvixDownloadService extends Service {
             task.running.set(false);
             if (task.cancelRequested.get()) {
                 cleanupTempFile(task);
+            } else if ("active".equals(task.status) && !task.pauseRequested.get()) {
+                // A rapid Resume can arrive just before this worker clears its running flag.
+                // Re-check after clearing the flag so the task cannot remain active but idle.
+                startTaskExecution(task);
             }
             promoteAnotherActiveOrStopForeground();
         }
@@ -708,6 +728,10 @@ public class OrvixDownloadService extends Service {
             task.running.set(false);
             if (task.cancelRequested.get()) {
                 cleanupTempFile(task);
+            } else if ("active".equals(task.status) && !task.pauseRequested.get()) {
+                // A rapid Resume can arrive just before this worker clears its running flag.
+                // Re-check after clearing the flag so the task cannot remain active but idle.
+                startTaskExecution(task);
             }
             promoteAnotherActiveOrStopForeground();
         }
@@ -899,8 +923,16 @@ public class OrvixDownloadService extends Service {
                 conn.setRequestProperty("Referer", task.referer);
             }
             conn.setRequestProperty("Accept", "*/*");
+            // Byte offsets must refer to the exact stored representation, not a gzip variant.
+            conn.setRequestProperty("Accept-Encoding", "identity");
             if (resumeFromByte > 0) {
                 conn.setRequestProperty("Range", "bytes=" + resumeFromByte + "-");
+                // Protect resume against a resource changing between Pause and Resume.
+                if (task.etag != null && !task.etag.isEmpty()) {
+                    conn.setRequestProperty("If-Range", task.etag);
+                } else if (task.lastModified != null && !task.lastModified.isEmpty()) {
+                    conn.setRequestProperty("If-Range", task.lastModified);
+                }
             }
 
             int status = conn.getResponseCode();
