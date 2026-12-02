@@ -263,11 +263,11 @@ public class OrvixWebViewPlugin extends Plugin {
         "def(window,'hasAdBlock',false);" +
         "def(window,'abDetected',false);" +
         "def(window,'blockAdBlock',false);" +
-        "def(window,'FuckAdBlock',fakeApi);" +
-        "def(window,'BlockAdBlock',fakeApi);" +
         "def(window,'google_ad_status',1);" +
         "def(window,'noBlocker',true);" +
         "var fakeApi={on:function(d,fn){if(!d&&typeof fn==='function'){try{fn();}catch(e){}}return this;},onDetected:function(){return this;},onNotDetected:function(fn){if(typeof fn==='function'){try{fn();}catch(e){}}return this;},check:function(){return false;},emitEvent:function(){return this;},clearEvent:function(){return this;},setOption:function(){return this;}};" +
+        "def(window,'FuckAdBlock',fakeApi);" +
+        "def(window,'BlockAdBlock',fakeApi);" +
         "def(window,'fuckAdBlock',fakeApi);" +
         "def(window,'sniffAdBlock',fakeApi);" +
         "def(window,'adblockDetector',fakeApi);" +
