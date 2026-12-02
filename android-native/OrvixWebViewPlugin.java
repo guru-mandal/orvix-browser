@@ -763,6 +763,7 @@ public class OrvixWebViewPlugin extends Plugin {
 
     private FrameLayout hostContainer;
     private FrameLayout loadingOverlay;
+    private boolean loadingOverlayFading = false;
     private final Map<String, Integer> tabLoadingProgress = new HashMap<>();
     private final Map<String, Boolean> tabLoadingActive = new HashMap<>();
     private FrameLayout fullscreenContainer;
@@ -1055,6 +1056,7 @@ public class OrvixWebViewPlugin extends Plugin {
         ensureLoadingOverlayOnUiThread();
         if (loadingOverlay != null) {
             loadingOverlay.animate().cancel();
+            loadingOverlayFading = false;
             loadingOverlay.setAlpha(1f);
             loadingOverlay.setVisibility(View.VISIBLE);
             loadingOverlay.bringToFront();
@@ -1062,12 +1064,15 @@ public class OrvixWebViewPlugin extends Plugin {
     }
 
     private void hidePageLoadingOnUiThread(String tabId) {
-        if (loadingOverlay == null || tabId == null || !tabId.equals(activeTabId)) return;
+        if (loadingOverlay == null || tabId == null || !tabId.equals(activeTabId) || loadingOverlayFading) return;
+        if (loadingOverlay.getVisibility() != View.VISIBLE) return;
+        loadingOverlayFading = true;
         loadingOverlay.animate().cancel();
         loadingOverlay.animate()
             .alpha(0f)
             .setDuration(150L)
             .withEndAction(() -> {
+                loadingOverlayFading = false;
                 if (loadingOverlay != null) {
                     loadingOverlay.setVisibility(View.GONE);
                     loadingOverlay.setAlpha(1f);
@@ -1571,8 +1576,9 @@ public class OrvixWebViewPlugin extends Plugin {
                 super.onProgressChanged(view, newProgress);
                 tabLoadingProgress.put(tabId, Math.max(0, Math.min(100, newProgress)));
                 if (newProgress >= 65) {
+                    boolean wasLoading = Boolean.TRUE.equals(tabLoadingActive.get(tabId));
                     tabLoadingActive.put(tabId, false);
-                    hidePageLoadingOnUiThread(tabId);
+                    if (wasLoading) hidePageLoadingOnUiThread(tabId);
                 } else if (Boolean.TRUE.equals(tabLoadingActive.get(tabId)) && tabId.equals(activeTabId)) {
                     showPageLoadingOnUiThread(tabId);
                 }
