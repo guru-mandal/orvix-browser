@@ -7,6 +7,7 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ContentResolver;
 import android.content.ContentValues;
+import android.media.MediaScannerConnection;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -43,6 +44,16 @@ import androidx.core.content.pm.ShortcutInfoCompat;
 import androidx.core.content.pm.ShortcutManagerCompat;
 import androidx.core.graphics.drawable.IconCompat;
 import android.webkit.CookieManager;
+import java.io.FileInputStream;
+import androidx.media3.common.MediaItem;
+import androidx.media3.common.MimeTypes;
+import androidx.media3.common.util.UnstableApi;
+import androidx.media3.transformer.Composition;
+import androidx.media3.transformer.EditedMediaItem;
+import androidx.media3.transformer.EditedMediaItemSequence;
+import androidx.media3.transformer.ExportException;
+import androidx.media3.transformer.ExportResult;
+import androidx.media3.transformer.Transformer;
 import android.webkit.DownloadListener;
 import android.webkit.JavascriptInterface;
 import android.webkit.MimeTypeMap;
@@ -4904,6 +4915,145 @@ public class OrvixWebViewPlugin extends Plugin {
             }
         }
         call.resolve();
+    }
+
+
+    /**
+     * Export an unencrypted MPEG-DASH presentation to a single MP4 file.
+     * Media3 selects the available audio/video representations and muxes them
+     * into one output. DRM-protected sources are intentionally not exported.
+     */
+    @UnstableApi
+    @PluginMethod
+    public void mergeDashToMp4(PluginCall call) {
+        final String sourceUrl = call.getString("url", "").trim();
+        final String requestedName = call.getString("filename", "orvix_dash_export.mp4");
+        if (!(sourceUrl.startsWith("https://") || sourceUrl.startsWith("http://"))) {
+            call.reject("A valid HTTP(S) DASH manifest URL is required");
+            return;
+        }
+        if (sourceUrl.toLowerCase(Locale.ROOT).contains(".m3u8")) {
+            call.reject("This export action requires an MPEG-DASH MPD manifest");
+            return;
+        }
+
+        final String safeName = sanitizeFilename(requestedName);
+        final String outputName = (safeName.toLowerCase(Locale.ROOT).endsWith(".mp4")
+            ? safeName
+            : safeName + ".mp4");
+        final File tempFile = new File(
+            getContext().getCacheDir(),
+            "orvix_dash_export_" + System.currentTimeMillis() + ".mp4"
+        );
+
+        getActivity().runOnUiThread(() -> {
+            try {
+                MediaItem mediaItem = new MediaItem.Builder()
+                    .setUri(sourceUrl)
+                    .setMimeType(MimeTypes.APPLICATION_MPD)
+                    .build();
+                EditedMediaItem editedItem = new EditedMediaItem.Builder(mediaItem).build();
+                EditedMediaItemSequence sequence =
+                    EditedMediaItemSequence.withAudioAndVideoFrom(
+                        Collections.singletonList(editedItem)
+                    );
+                Composition composition = new Composition.Builder(sequence).build();
+
+                Transformer transformer = new Transformer.Builder(getContext())
+                    .addListener(new Transformer.Listener() {
+                        @Override
+                        public void onCompleted(Composition completedComposition, ExportResult exportResult) {
+                            ioExecutor.execute(() -> {
+                                try {
+                                    if (!tempFile.exists() || tempFile.length() <= 0) {
+                                        call.reject("MP4 export produced an empty file");
+                                        return;
+                                    }
+                                    String savedUri = publishOrvixMp4(tempFile, outputName);
+                                    if (savedUri == null || savedUri.isEmpty()) {
+                                        call.reject("Could not save the exported MP4");
+                                        return;
+                                    }
+                                    JSObject result = new JSObject();
+                                    result.put("success", true);
+                                    result.put("filename", outputName);
+                                    result.put("uri", savedUri);
+                                    result.put("sizeBytes", tempFile.length());
+                                    call.resolve(result);
+                                } catch (Exception e) {
+                                    call.reject("Could not publish the exported MP4: " + e.getMessage());
+                                } finally {
+                                    if (tempFile.exists()) tempFile.delete();
+                                }
+                            });
+                        }
+
+                        @Override
+                        public void onError(
+                            Composition failedComposition,
+                            ExportResult exportResult,
+                            ExportException exportException
+                        ) {
+                            if (tempFile.exists()) tempFile.delete();
+                            String message = exportException != null
+                                ? exportException.getMessage()
+                                : "Unsupported or protected DASH stream";
+                            call.reject("DASH MP4 export failed: " + message);
+                        }
+                    })
+                    .build();
+
+                transformer.start(composition, tempFile.getAbsolutePath());
+            } catch (Exception e) {
+                if (tempFile.exists()) tempFile.delete();
+                call.reject("Could not start DASH MP4 export: " + e.getMessage());
+            }
+        });
+    }
+
+    private String publishOrvixMp4(File source, String filename) throws Exception {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.MediaColumns.DISPLAY_NAME, filename);
+            values.put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4");
+            values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Orvix");
+            values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+            Uri collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+            Uri destination = getContext().getContentResolver().insert(collection, values);
+            if (destination == null) return null;
+            try (
+                InputStream input = new FileInputStream(source);
+                OutputStream output = getContext().getContentResolver().openOutputStream(destination)
+            ) {
+                if (output == null) throw new IllegalStateException("Download destination is unavailable");
+                byte[] buffer = new byte[64 * 1024];
+                int count;
+                while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
+                output.flush();
+            } catch (Exception e) {
+                getContext().getContentResolver().delete(destination, null, null);
+                throw e;
+            }
+            ContentValues ready = new ContentValues();
+            ready.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            getContext().getContentResolver().update(destination, ready, null, null);
+            return destination.toString();
+        }
+
+        @SuppressWarnings("deprecation")
+        File downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+        File folder = new File(downloads, "Orvix");
+        if (!folder.exists() && !folder.mkdirs()) return null;
+        File destination = new File(folder, filename);
+        try (InputStream input = new FileInputStream(source); OutputStream output = new FileOutputStream(destination)) {
+            byte[] buffer = new byte[64 * 1024];
+            int count;
+            while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
+            output.flush();
+        }
+        MediaScannerConnection.scanFile(getContext(), new String[] { destination.getAbsolutePath() },
+            new String[] { "video/mp4" }, null);
+        return Uri.fromFile(destination).toString();
     }
 
     @PluginMethod
