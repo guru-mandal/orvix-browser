@@ -1478,6 +1478,8 @@ public class OrvixWebViewPlugin extends Plugin {
                 if (url == null || url.isEmpty() || "about:blank".equalsIgnoreCase(url)) {
                     return;
                 }
+                tabLoadingProgress.put(tabId, 0);
+                tabLoadingActive.put(tabId, isSkeletonEligibleUrl(url));
                 injectViewportMeta(view, Boolean.TRUE.equals(tabDesktopModes.get(tabId)));
                 resetTabScrollHideState(tabId, true);
                 tabNavigationSeq.put(tabId, tabNavigationSeq.getOrDefault(tabId, 0) + 1);
@@ -1505,7 +1507,11 @@ public class OrvixWebViewPlugin extends Plugin {
                 payload.put("url", url);
                 payload.put("canGoBack", view.canGoBack());
                 payload.put("canGoForward", view.canGoForward());
-                showPageLoadingOnUiThread(tabId);
+                if (Boolean.TRUE.equals(tabLoadingActive.get(tabId))) {
+                    showPageLoadingOnUiThread(tabId);
+                } else if (tabId.equals(activeTabId)) {
+                    hidePageLoadingOnUiThread(tabId);
+                }
                 notifyListeners("pageStarted", payload);
             }
 
@@ -1529,6 +1535,8 @@ public class OrvixWebViewPlugin extends Plugin {
             public void onReceivedError(WebView view, WebResourceRequest request, android.webkit.WebResourceError error) {
                 super.onReceivedError(view, request, error);
                 if (request != null && request.isForMainFrame()) {
+                    tabLoadingActive.put(tabId, false);
+                    tabLoadingProgress.put(tabId, 100);
                     hidePageLoadingOnUiThread(tabId);
                 }
             }
@@ -1539,6 +1547,8 @@ public class OrvixWebViewPlugin extends Plugin {
                 if (url == null || url.isEmpty() || "about:blank".equalsIgnoreCase(url)) {
                     return;
                 }
+                tabLoadingActive.put(tabId, false);
+                tabLoadingProgress.put(tabId, 100);
                 injectViewportMeta(view, Boolean.TRUE.equals(tabDesktopModes.get(tabId)));
                 injectResponsiveTableOptimization(view);
                 recordTabUrl(tabId, url);
@@ -1556,6 +1566,22 @@ public class OrvixWebViewPlugin extends Plugin {
         });
 
         webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onProgressChanged(WebView view, int newProgress) {
+                super.onProgressChanged(view, newProgress);
+                tabLoadingProgress.put(tabId, Math.max(0, Math.min(100, newProgress)));
+                if (newProgress >= 65) {
+                    tabLoadingActive.put(tabId, false);
+                    hidePageLoadingOnUiThread(tabId);
+                } else if (Boolean.TRUE.equals(tabLoadingActive.get(tabId)) && tabId.equals(activeTabId)) {
+                    showPageLoadingOnUiThread(tabId);
+                }
+                JSObject progressPayload = new JSObject();
+                progressPayload.put("tabId", tabId);
+                progressPayload.put("progress", newProgress);
+                notifyListeners("pageProgress", progressPayload);
+            }
+
             @Override
             public boolean onCreateWindow(
                 final WebView view,
@@ -4712,6 +4738,7 @@ public class OrvixWebViewPlugin extends Plugin {
         }
         activeTabId = tabId;
         resetTabScrollHideState(tabId, false);
+        syncLoadingOverlayForActiveTabOnUiThread();
         updateVideoFabVisibilityOnUiThread();
     }
 
