@@ -66,6 +66,40 @@ const IncognitoGlyph: React.FC<{ className?: string }> = ({
   </svg>
 );
 
+const ShortcutFavicon: React.FC<{ shortcut: SpeedDialShortcut }> = ({ shortcut }) => {
+  const [failed, setFailed] = useState(false);
+  let hostname = '';
+  try { hostname = new URL(shortcut.url).hostname; } catch { /* invalid custom URL */ }
+  const favicon = hostname
+    ? `https://www.google.com/s2/favicons?domain=${encodeURIComponent(hostname)}&sz=128`
+    : '';
+
+  const fallbackLogo = (() => {
+    const host = hostname.toLowerCase();
+    if (host.includes('youtube.com') || host.includes('youtu.be')) {
+      return <svg viewBox="0 0 32 32" className="w-7 h-7" aria-hidden="true"><rect x="2" y="6" width="28" height="20" rx="6" fill="#FF0033"/><path d="M13 11.5v9l8-4.5z" fill="white"/></svg>;
+    }
+    if (host.includes('github.com')) {
+      return <svg viewBox="0 0 32 32" className="w-7 h-7" aria-hidden="true"><path fill="#F4F4F4" d="M16 3.2a12.8 12.8 0 0 0-4.05 24.94c.64.12.87-.28.87-.62v-2.2c-3.55.78-4.3-1.5-4.3-1.5-.58-1.48-1.42-1.87-1.42-1.87-1.16-.8.09-.78.09-.78 1.28.1 1.95 1.31 1.95 1.31 1.14 1.95 2.98 1.39 3.7 1.06.12-.83.45-1.4.81-1.72-2.84-.32-5.83-1.42-5.83-6.32 0-1.4.5-2.55 1.31-3.45-.13-.32-.57-1.63.12-3.4 0 0 1.07-.34 3.52 1.32a12.2 12.2 0 0 1 6.4 0c2.45-1.66 3.51-1.32 3.51-1.32.7 1.77.26 3.08.13 3.4.82.9 1.3 2.05 1.3 3.45 0 4.91-3 5.99-5.85 6.31.46.4.86 1.17.86 2.36v3.35c0 .34.23.75.88.62A12.8 12.8 0 0 0 16 3.2z"/></svg>;
+    }
+    if (host.includes('cricbuzz')) {
+      return <svg viewBox="0 0 32 32" className="w-7 h-7" aria-hidden="true"><circle cx="16" cy="16" r="12" fill="#F5C542"/><path d="M9 7.5c5 4.2 9 12.8 14 17M6.5 13c5 1.5 11 7 13 13" fill="none" stroke="#B45309" strokeWidth="1.4" strokeLinecap="round"/></svg>;
+    }
+    if (host.includes('telegram.org')) {
+      return <svg viewBox="0 0 32 32" className="w-7 h-7" aria-hidden="true"><circle cx="16" cy="16" r="14" fill="#229ED9"/><path d="m7.2 15.4 16.9-6.5-3.2 15.1-5.1-4.1-2.7 2.6.5-5.5 8.1-6.2-10 5.1z" fill="white"/></svg>;
+    }
+    return <span className="text-xs font-bold text-white" style={{color: shortcut.accent}}>{shortcut.shortCode}</span>;
+  })();
+
+  return (
+    <span className="w-11 h-11 rounded-full bg-[#1e2022] border border-white/[0.08] shadow-sm flex items-center justify-center shrink-0 overflow-hidden">
+      {!failed && favicon ? (
+        <img src={favicon} alt="" width={28} height={28} loading="lazy" referrerPolicy="no-referrer" className="w-7 h-7 object-contain" onError={() => setFailed(true)} />
+      ) : fallbackLogo}
+    </span>
+  );
+};
+
 export const HomePage: React.FC<HomePageProps> = ({
   isIncognito,
   showSpeedDial,
@@ -471,12 +505,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                   onClick={() => onNavigate(sc.url)}
                   className="w-full max-w-[76px] min-h-[64px] flex flex-col items-center gap-1.5 py-1.5 px-1 rounded-2xl hover:bg-black/5 dark:hover:bg-white/[0.06] transition-colors active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/70"
                 >
-                  <span
-                    className="w-11 h-11 rounded-full flex items-center justify-center text-xs font-bold text-white shadow-sm shrink-0"
-                    style={{ backgroundColor: sc.accent }}
-                  >
-                    {sc.shortCode}
-                  </span>
+                  <ShortcutFavicon shortcut={sc} />
                   <span
                     className={`text-[11.5px] font-medium truncate w-full text-center leading-tight ${
                       isIncognito
