@@ -73,6 +73,8 @@ public class OrvixDownloadService extends Service {
     public static final String EXTRA_REFERER = "download_referer";
     public static final String EXTRA_CONTENT_LENGTH = "download_content_length";
     public static final String EXTRA_CONTENT_URI = "download_content_uri";
+    public static final String EXTRA_NOTIFICATION_ID = "download_notification_id";
+    public static final String EXTRA_CREATED_AT = "download_created_at";
 
     private static final int MAX_REDIRECTS = 10;
     private static final int BUFFER_SIZE = 16 * 1024;
@@ -89,7 +91,7 @@ public class OrvixDownloadService extends Service {
     private static final class DownloadTask {
         final String id;
         final int notificationId;
-        final long createdAt = System.currentTimeMillis();
+        volatile long createdAt = System.currentTimeMillis();
         volatile String url;
         volatile String filename;
         volatile String mimeType;
@@ -160,6 +162,9 @@ public class OrvixDownloadService extends Service {
         // Re-enter foreground immediately so Android does not reject the service start.
         if (ACTION_PAUSE.equals(action) || ACTION_RESUME.equals(action) || ACTION_CANCEL.equals(action)) {
             DownloadTask actionTask = id != null ? tasks.get(id) : null;
+            if (actionTask == null && id != null) {
+                actionTask = restoreTaskFromAction(intent, id);
+            }
             if (actionTask != null) {
                 promoteToForeground(actionTask.notificationId, buildOngoingNotification(actionTask));
             }
@@ -193,19 +198,18 @@ public class OrvixDownloadService extends Service {
 
     private void ensureNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && notificationManager != null) {
-            NotificationChannel existing = notificationManager.getNotificationChannel(CHANNEL_ID);
-            if (existing == null) {
-                NotificationChannel channel = new NotificationChannel(
-                    CHANNEL_ID,
-                    CHANNEL_NAME,
-                    NotificationManager.IMPORTANCE_LOW
-                );
-                channel.setDescription("Orvix Download Manager file downloads and live progress");
-                channel.setSound(null, null);
-                channel.enableVibration(false);
-                channel.setShowBadge(false);
-                notificationManager.createNotificationChannel(channel);
-            }
+            NotificationChannel channel = new NotificationChannel(
+                CHANNEL_ID,
+                CHANNEL_NAME,
+                NotificationManager.IMPORTANCE_LOW
+            );
+            channel.setDescription("Orvix Download Manager file downloads and live progress");
+            channel.setSound(null, null);
+            channel.enableVibration(false);
+            channel.setShowBadge(false);
+            // Re-registering the same channel ID updates its app-controlled name/description
+            // while Android preserves the user's channel importance and alert preferences.
+            notificationManager.createNotificationChannel(channel);
         }
     }
 
@@ -318,6 +322,36 @@ public class OrvixDownloadService extends Service {
         }
         emitTaskState(task);
         stopIfIdle();
+    }
+
+    private DownloadTask restoreTaskFromAction(Intent intent, String id) {
+        String url = intent.getStringExtra(EXTRA_URL);
+        if (url == null || url.trim().isEmpty()) return null;
+
+        int notificationId = intent.getIntExtra(
+            EXTRA_NOTIFICATION_ID,
+            notificationIdSeed.incrementAndGet()
+        );
+        String filename = sanitizeFilename(intent.getStringExtra(EXTRA_FILENAME));
+        String mimeType = intent.getStringExtra(EXTRA_MIME_TYPE);
+        String userAgent = intent.getStringExtra(EXTRA_USER_AGENT);
+        String cookies = intent.getStringExtra(EXTRA_COOKIE);
+        String referer = intent.getStringExtra(EXTRA_REFERER);
+        long contentLength = intent.getLongExtra(EXTRA_CONTENT_LENGTH, -1L);
+
+        DownloadTask restored = new DownloadTask(
+            id, notificationId, url, filename, mimeType, userAgent, cookies, referer, contentLength
+        );
+        restored.createdAt = intent.getLongExtra(EXTRA_CREATED_AT, System.currentTimeMillis());
+        String prefix = isHlsPlaylistDownload(url, mimeType, filename)
+            ? "orvix_hls_" : "orvix_part_";
+        restored.tempFile = new File(
+            getCacheDir(),
+            prefix + id.replaceAll("[^a-zA-Z0-9_-]", "_") + ".tmp"
+        );
+        restored.downloadedBytes = restored.tempFile.exists() ? restored.tempFile.length() : 0L;
+        tasks.put(id, restored);
+        return restored;
     }
 
     private void startTaskExecution(final DownloadTask task) {
@@ -1070,12 +1104,12 @@ public class OrvixDownloadService extends Service {
         String toggleLabel = isPaused ? "Resume" : "Pause";
         PendingIntent togglePi = createServiceActionPendingIntent(
             toggleAction,
-            task.id,
+            task,
             task.notificationId * 10 + 1
         );
         PendingIntent cancelPi = createServiceActionPendingIntent(
             ACTION_CANCEL,
-            task.id,
+            task,
             task.notificationId * 10 + 2
         );
 
@@ -1145,12 +1179,12 @@ public class OrvixDownloadService extends Service {
         PendingIntent openDownloadsIntent = createOpenDownloadsPendingIntent(task.notificationId);
         PendingIntent resumePi = createServiceActionPendingIntent(
             ACTION_RESUME,
-            task.id,
+            task,
             task.notificationId * 10 + 3
         );
         PendingIntent cancelPi = createServiceActionPendingIntent(
             ACTION_CANCEL,
-            task.id,
+            task,
             task.notificationId * 10 + 4
         );
 
@@ -1183,12 +1217,21 @@ public class OrvixDownloadService extends Service {
 
     private PendingIntent createServiceActionPendingIntent(
         String action,
-        String downloadId,
+        DownloadTask task,
         int requestCode
     ) {
         Intent actionIntent = new Intent(this, OrvixDownloadService.class);
         actionIntent.setAction(action);
-        actionIntent.putExtra(EXTRA_ID, downloadId);
+        actionIntent.putExtra(EXTRA_ID, task.id);
+        actionIntent.putExtra(EXTRA_URL, task.url);
+        actionIntent.putExtra(EXTRA_FILENAME, task.filename);
+        actionIntent.putExtra(EXTRA_MIME_TYPE, task.mimeType);
+        actionIntent.putExtra(EXTRA_USER_AGENT, task.userAgent);
+        actionIntent.putExtra(EXTRA_COOKIE, task.cookies);
+        actionIntent.putExtra(EXTRA_REFERER, task.referer);
+        actionIntent.putExtra(EXTRA_CONTENT_LENGTH, task.totalBytes);
+        actionIntent.putExtra(EXTRA_NOTIFICATION_ID, task.notificationId);
+        actionIntent.putExtra(EXTRA_CREATED_AT, task.createdAt);
         int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             return PendingIntent.getForegroundService(this, requestCode, actionIntent, flags);
