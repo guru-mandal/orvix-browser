@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { X, Search, ChevronUp, ChevronDown } from 'lucide-react';
+import { X, Search } from 'lucide-react';
 
 interface FindInPageModalProps {
   onSearch: (query: string) => void;
@@ -77,14 +77,7 @@ export const FindInPageModal: React.FC<FindInPageModalProps> = ({
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
               Matches are highlighted on the current webpage
             </p>
-            <div className="flex items-center gap-1">
-              <button type="button" disabled={!query.trim()} aria-label="Previous match" title="Previous match" className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 opacity-40">
-                <ChevronUp className="h-4 w-4" />
-              </button>
-              <button type="button" disabled={!query.trim()} aria-label="Next match" title="Next match" className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 opacity-40">
-                <ChevronDown className="h-4 w-4" />
-              </button>
-            </div>
+
           </div>
         </motion.div>
       </motion.div>
