@@ -497,7 +497,6 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
             )}
           </div>
 
-          <div className="shrink-0" />
         </div>
 
         {/* Subtitle + RESET Row (exact 1DM rhythm) */}
