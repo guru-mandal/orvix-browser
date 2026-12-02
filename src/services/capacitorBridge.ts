@@ -223,6 +223,11 @@ interface CapacitorWindow extends Window {
           filename: string;
           mimeType?: string;
         }) => Promise<{ opened?: boolean }>;
+        readDownloadedFileForViewer?: (options: {
+          localUri?: string;
+          filename: string;
+          mimeType?: string;
+        }) => Promise<{ dataUrl?: string; mimeType?: string; size?: number; filename?: string }>;
         findInPage: (options: { query: string }) => Promise<void>;
         savePageOffline: (options: {
           url: string;
@@ -1256,6 +1261,22 @@ export async function openNativeDownloadedFile(options: {
     }
   }
   return false;
+}
+
+export async function readNativeDownloadedFileForViewer(options: {
+  localUri?: string;
+  filename: string;
+  mimeType?: string;
+}): Promise<{ dataUrl: string; mimeType?: string; size?: number; filename?: string } | null> {
+  const win = window as CapacitorWindow;
+  const plugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (!plugin?.readDownloadedFileForViewer) return null;
+  try {
+    const result = await plugin.readDownloadedFileForViewer(options);
+    return result?.dataUrl ? result as { dataUrl: string; mimeType?: string; size?: number; filename?: string } : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function requestNativeMicrophonePermission(): Promise<boolean> {
