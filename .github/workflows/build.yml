@@ -75,7 +75,7 @@ jobs:
 
       - name: Configure AndroidManifest.xml permissions, default browser intent filters, and cleartext traffic
         run: |
-          node -e '
+          node <<'NODE'
             const fs = require("fs");
             const manifestPath = "android/app/src/main/AndroidManifest.xml";
             let xml = fs.readFileSync(manifestPath, "utf8");
@@ -245,7 +245,7 @@ jobs:
             ].join("\n");
             fs.writeFileSync(`${filePathsDir}/file_paths.xml`, filePathsXml, "utf8");
             console.log("Updated AndroidManifest.xml with audio/default browser permissions, FileProvider, file_paths.xml, and OrvixDownloadService.");
-          '
+NODE
 
       - name: Generate custom Android launcher icons
         run: |
@@ -310,6 +310,9 @@ jobs:
             gradle = gradle.replace(/versionName\s+"[^"]+"/, "versionName " + String.fromCharCode(34) + "1.05.05" + String.fromCharCode(34));
             fs.writeFileSync(path, gradle, "utf8");
           '
+
+      - name: TypeScript type check
+        run: npm run lint
 
       - name: Build Android Debug APK
         working-directory: android
