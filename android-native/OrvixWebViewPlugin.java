@@ -112,7 +112,7 @@ public class OrvixWebViewPlugin extends Plugin {
         "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
 
     private static final String DESKTOP_CHROME_UA =
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
     private static final Set<String> MULTI_PART_TLDS = new HashSet<>(
         Arrays.asList(
@@ -1178,10 +1178,7 @@ public class OrvixWebViewPlugin extends Plugin {
         settings.setDatabaseEnabled(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
-        settings.setUseWideViewPort(true);
-        settings.setLoadWithOverviewMode(true);
-        settings.setBuiltInZoomControls(true);
-        settings.setDisplayZoomControls(false);
+        applyDesktopWebSettings(webView, Boolean.TRUE.equals(tabDesktopModes.get(tabId)));
         settings.setAllowFileAccess(true);
         settings.setAllowContentAccess(true);
         // Enable multi-window routing so popup/window.open requests are inspected in
@@ -1325,6 +1322,7 @@ public class OrvixWebViewPlugin extends Plugin {
                 if (url == null || url.isEmpty() || "about:blank".equalsIgnoreCase(url)) {
                     return;
                 }
+                injectViewportMeta(view, Boolean.TRUE.equals(tabDesktopModes.get(tabId)));
                 resetTabScrollHideState(tabId, true);
                 tabNavigationSeq.put(tabId, tabNavigationSeq.getOrDefault(tabId, 0) + 1);
                 String prevUrl = tabCurrentUrls.get(tabId);
@@ -1376,6 +1374,7 @@ public class OrvixWebViewPlugin extends Plugin {
                 if (url == null || url.isEmpty() || "about:blank".equalsIgnoreCase(url)) {
                     return;
                 }
+                injectViewportMeta(view, Boolean.TRUE.equals(tabDesktopModes.get(tabId)));
                 recordTabUrl(tabId, url);
                 injectActiveScripts(tabId, view);
                 updateVideoFabVisibilityOnUiThread();
@@ -3326,6 +3325,33 @@ public class OrvixWebViewPlugin extends Plugin {
         notifyListeners("videoDetected", payload);
     }
 
+    private void applyDesktopWebSettings(WebView webView, boolean desktopMode) {
+        if (webView == null) return;
+        WebSettings settings = webView.getSettings();
+        settings.setUseWideViewPort(true);
+        settings.setLoadWithOverviewMode(desktopMode);
+        settings.setSupportZoom(true);
+        settings.setBuiltInZoomControls(true);
+        settings.setDisplayZoomControls(false);
+        settings.setLayoutAlgorithm(WebSettings.LayoutAlgorithm.NORMAL);
+    }
+
+    private void injectViewportMeta(WebView webView, boolean desktopMode) {
+        if (webView == null) return;
+        String viewport = desktopMode
+            ? "width=1024, initial-scale=0.38"
+            : "width=device-width, initial-scale=1.0";
+        String script =
+            "(function(){try{" +
+            "var content='" + viewport + "';" +
+            "document.querySelectorAll('meta[name=\\\"viewport\\\"]').forEach(function(e){e.remove();});" +
+            "var meta=document.createElement('meta');meta.name='viewport';meta.content=content;" +
+            "var head=document.head||document.getElementsByTagName('head')[0];" +
+            "if(head){head.appendChild(meta);}else{var observer=new MutationObserver(function(){if(document.head){document.head.appendChild(meta);observer.disconnect();}});observer.observe(document.documentElement,{childList:true,subtree:true});}" +
+            "}catch(e){}})();";
+        webView.evaluateJavascript(script, null);
+    }
+
     private String resolveUserAgentForTab(String tabId) {
         if (tabId != null) {
             Boolean tabOverride = tabDesktopModes.get(tabId);
@@ -4631,8 +4657,7 @@ public class OrvixWebViewPlugin extends Plugin {
             for (Map.Entry<String, WebView> entry : tabWebViews.entrySet()) {
                 WebView wv = entry.getValue();
                 wv.getSettings().setUserAgentString(resolveUserAgentForTab(entry.getKey()));
-                wv.getSettings().setUseWideViewPort(true);
-                wv.getSettings().setLoadWithOverviewMode(true);
+                applyDesktopWebSettings(wv, Boolean.TRUE.equals(tabDesktopModes.get(entry.getKey())));
             }
             call.resolve();
         });
@@ -4653,16 +4678,11 @@ public class OrvixWebViewPlugin extends Plugin {
             if (wv != null) {
                 WebSettings ws = wv.getSettings();
                 ws.setUserAgentString(enabled ? DESKTOP_CHROME_UA : DEFAULT_MOBILE_UA);
-                ws.setUseWideViewPort(true);
-                ws.setLoadWithOverviewMode(true);
+                applyDesktopWebSettings(wv, enabled);
                 if (shouldReload) {
                     String currentUrl = wv.getUrl();
                     if (currentUrl != null && !currentUrl.isEmpty() && !"about:blank".equalsIgnoreCase(currentUrl)) {
-                        // Re-issue the current navigation after changing the UA. This makes
-                        // Chromium negotiate the document again using the selected desktop/mobile
-                        // identity instead of relying on a renderer reload with stale navigation state.
-                        wv.stopLoading();
-                        wv.loadUrl(currentUrl);
+                        wv.reload();
                     }
                 }
             }
