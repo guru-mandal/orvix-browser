@@ -4950,7 +4950,7 @@ public class OrvixWebViewPlugin extends Plugin {
             try {
                 MediaItem mediaItem = new MediaItem.Builder()
                     .setUri(sourceUrl)
-                    .setMimeType(MimeTypes.APPLICATION_MPD)
+                    .setMimeType("application/dash+xml")
                     .build();
                 EditedMediaItem editedItem = new EditedMediaItem.Builder(mediaItem).build();
                 EditedMediaItemSequence sequence =
