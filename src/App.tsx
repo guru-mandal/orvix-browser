@@ -58,6 +58,7 @@ import {
   nativeWebViewStop,
   openExternalAppIntent,
   openNativeDownloadedFile,
+  pinNativeHomeScreenShortcut,
   installNativeApkFromDataUrl,
   openNativeFileFromDataUrl,
   readNativeDownloadedFileForViewer,
@@ -2418,14 +2419,36 @@ export default function App() {
 
   const handleAddToHomeScreen = useCallback(
     (customTitle: string) => {
-      const pinned = pinSiteToShortcuts(customTitle);
-      if (pinned) {
-        showToast(`Added "${customTitle}" to Home screen`);
-      } else {
-        showToast(`"${customTitle}" shortcut ready`);
+      if (!activeTab?.url || isInternalBrowserUrl(activeTab.url)) {
+        showToast('Open a website before adding a shortcut');
+        return;
       }
+
+      // Keep an in-browser fallback even when the Android launcher refuses pin requests.
+      const savedInOrvix = pinSiteToShortcuts(customTitle);
+      let faviconUrl = '';
+      try {
+        const hostname = new URL(activeTab.url).hostname;
+        faviconUrl = `https://www.google.com/s2/favicons?domain=${encodeURIComponent(hostname)}&sz=128`;
+      } catch {
+        // Native shortcut will use the Orvix app icon.
+      }
+
+      void pinNativeHomeScreenShortcut({
+        title: customTitle.trim() || activeTab.title || 'Website',
+        url: activeTab.url,
+        faviconUrl,
+      }).then((launcherPinned) => {
+        if (launcherPinned) {
+          showToast(`Launcher shortcut request sent for "${customTitle}"`);
+        } else if (savedInOrvix) {
+          showToast(`Launcher unavailable — saved "${customTitle}" in Orvix Home`);
+        } else {
+          showToast('Unable to add this shortcut');
+        }
+      });
     },
-    [pinSiteToShortcuts, showToast]
+    [activeTab?.url, activeTab?.title, pinSiteToShortcuts, showToast]
   );
 
   const handleInstallPwa = useCallback(
@@ -2741,7 +2764,7 @@ export default function App() {
         }`}
       >
         {/* Row 1: Pitch-Black Chrome/Kiwi Top Tab Strip */}
-        <TabStrip
+        {tabs.length > 0 && <TabStrip
           tabs={tabs}
           activeTabId={activeTab?.id ?? ''}
           isIncognito={effectiveIncognito}
@@ -2750,7 +2773,7 @@ export default function App() {
           onTogglePinTab={handleTogglePinTab}
           onReorderTabs={handleReorderTabs}
           onNewTab={() => handleNewTab(effectiveIncognito)}
-        />
+        />}
 
         {/* Row 2: Clean Minimal Wide-Pill Toolbar */}
         <AddressBar

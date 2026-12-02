@@ -167,6 +167,33 @@ function renderFileTypeIcon(item: DownloadItem) {
   return <File className="w-[18px] h-[18px] text-slate-400" />;
 }
 
+const DownloadImageThumbnail: React.FC<{ item: DownloadItem }> = ({ item }) => {
+  const [source, setSource] = useState(item.localUri || item.url);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setSource(item.localUri || item.url);
+    setFailed(false);
+  }, [item.localUri, item.url]);
+
+  if (failed || !source) {
+    return <ImageIcon className="w-[18px] h-[18px] text-violet-400" />;
+  }
+
+  return (
+    <img
+      src={source}
+      alt={item.filename}
+      loading="lazy"
+      className="w-full h-full object-cover cursor-pointer"
+      onError={() => {
+        if (item.localUri && source === item.localUri) setSource(item.url);
+        else setFailed(true);
+      }}
+    />
+  );
+};
+
 /** Dark teal/emerald rounded hexagon badge with clean download tray/arrow icon */
 const EmptyDownloadsHexBadge: React.FC = () => (
   <div className="relative w-20 h-20 flex items-center justify-center mb-5 select-none">
@@ -526,8 +553,10 @@ export const DownloadsPage: React.FC<DownloadsPageProps> = ({
                             >
                               <div className="flex items-center gap-3.5">
                                 {/* Left: Rounded Square File-Type Icon */}
-                                <div className="w-10 h-10 rounded-xl bg-slate-200/80 dark:bg-[#22262A] border border-slate-300/60 dark:border-white/[0.07] flex items-center justify-center shrink-0">
-                                  {renderFileTypeIcon(item)}
+                                <div className="w-12 h-12 rounded-xl bg-slate-200/80 dark:bg-[#22262A] border border-slate-300/60 dark:border-white/[0.07] flex items-center justify-center shrink-0 overflow-hidden">
+                                  {item.category === 'images' || /^(jpe?g|png|webp|gif|bmp|avif|heic|svg)$/i.test(item.extension) ? (
+                                    <DownloadImageThumbnail item={item} />
+                                  ) : renderFileTypeIcon(item)}
                                 </div>
 
                                 {/* Center: White File Name + Muted Size • Domain */}

@@ -239,8 +239,10 @@ export async function loadInitialBrowserState(): Promise<{
     },
   };
 
+  const visibleShortcuts = shortcuts.filter((shortcut) => shortcut.id !== 'shortcut-google');
+
   return {
-    shortcuts: shortcuts.length > 0 ? shortcuts : DEFAULT_SHORTCUTS,
+    shortcuts: visibleShortcuts.length > 0 ? visibleShortcuts : DEFAULT_SHORTCUTS,
     bookmarks,
     history,
     downloads: Array.isArray(rawDownloads)

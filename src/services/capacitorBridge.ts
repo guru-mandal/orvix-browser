@@ -223,6 +223,11 @@ interface CapacitorWindow extends Window {
           filename: string;
           mimeType?: string;
         }) => Promise<{ opened?: boolean }>;
+        pinHomeScreenShortcut?: (options: {
+          title: string;
+          url: string;
+          faviconUrl?: string;
+        }) => Promise<{ pinned?: boolean; supported?: boolean }>;
         readDownloadedFileForViewer?: (options: {
           localUri?: string;
           filename: string;
@@ -1765,4 +1770,22 @@ export async function savePageOfflineSnapshot(
   window.setTimeout(() => URL.revokeObjectURL(blobUrl), 2000);
 
   return filename;
+}
+
+
+/** Request an Android launcher-pinned shortcut for the current website. */
+export async function pinNativeHomeScreenShortcut(options: {
+  title: string;
+  url: string;
+  faviconUrl?: string;
+}): Promise<boolean> {
+  const win = window as CapacitorWindow;
+  const plugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (!plugin?.pinHomeScreenShortcut) return false;
+  try {
+    const result = await plugin.pinHomeScreenShortcut(options);
+    return Boolean(result?.pinned);
+  } catch {
+    return false;
+  }
 }

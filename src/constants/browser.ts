@@ -127,14 +127,6 @@ export const DEFAULT_SHORTCUTS: SpeedDialShortcut[] = [
     isDefault: true,
   },
   {
-    id: 'shortcut-google',
-    title: 'Google',
-    url: 'https://www.google.com',
-    accent: '#2563EB',
-    shortCode: 'G',
-    isDefault: true,
-  },
-  {
     id: 'shortcut-telegram',
     title: 'Telegram',
     url: 'https://web.telegram.org',
