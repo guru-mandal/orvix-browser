@@ -1,6 +1,7 @@
 package com.mandal.orvix;
 
 import android.Manifest;
+import android.app.DownloadManager;
 import android.annotation.SuppressLint;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
@@ -3558,6 +3559,34 @@ public class OrvixWebViewPlugin extends Plugin {
             : DEFAULT_MOBILE_UA;
     }
 
+    /**
+     * Last-resort platform downloader used only when Android refuses to start
+     * OrvixDownloadService. Keeps authentication headers and writes to Downloads.
+     */
+    private long enqueuePlatformDownloadFallback(
+        String url,
+        String filename,
+        String mimeType,
+        String userAgent,
+        String cookies,
+        String referer
+    ) throws Exception {
+        DownloadManager manager = (DownloadManager) getContext().getSystemService(Context.DOWNLOAD_SERVICE);
+        if (manager == null) throw new IllegalStateException("Android DownloadManager unavailable");
+        DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
+        request.setTitle(filename);
+        request.setDescription("Downloading with Orvix Browser");
+        request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+        request.setAllowedOverMetered(true);
+        request.setAllowedOverRoaming(true);
+        if (mimeType != null && !mimeType.trim().isEmpty()) request.setMimeType(mimeType.trim());
+        if (userAgent != null && !userAgent.trim().isEmpty()) request.addRequestHeader("User-Agent", userAgent.trim());
+        if (cookies != null && !cookies.trim().isEmpty()) request.addRequestHeader("Cookie", cookies.trim());
+        if (referer != null && !referer.trim().isEmpty()) request.addRequestHeader("Referer", referer.trim());
+        request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, filename);
+        return manager.enqueue(request);
+    }
+
     private void enqueueNativeDownload(
         final String tabId,
         final String url,
@@ -3751,14 +3780,35 @@ public class OrvixWebViewPlugin extends Plugin {
         serviceIntent.putExtra(OrvixDownloadService.EXTRA_REFERER, effectiveReferer);
         serviceIntent.putExtra(OrvixDownloadService.EXTRA_CONTENT_LENGTH, contentLength);
 
+        boolean serviceStarted = false;
         try {
             ContextCompat.startForegroundService(getContext(), serviceIntent);
+            serviceStarted = true;
         } catch (Exception startErr) {
+            // startService() is not a valid fallback for foreground services on Android 8+.
+            // Use the platform DownloadManager instead of silently losing the download.
             try {
-                getContext().startService(serviceIntent);
-            } catch (Exception ignored) {
-                showNativeToast("Unable to start download service");
+                long platformId = enqueuePlatformDownloadFallback(
+                    trimmedUrl, filename, resolvedMime, effectiveUa, cookies, effectiveReferer
+                );
+                serviceStarted = platformId >= 0;
+                if (serviceStarted) {
+                    showNativeToast("Downloading with Android Download Manager");
+                }
+            } catch (Exception fallbackErr) {
+                showNativeToast("Download failed to start: " +
+                    (fallbackErr.getMessage() != null ? fallbackErr.getMessage() : startErr.getMessage()));
+                dispatchDownloadProgress(
+                    downloadId, trimmedUrl, filename, resolvedMime, "failed", 0L,
+                    contentLength, 0L, 0
+                );
+                return;
             }
+        }
+
+        if (!serviceStarted) {
+            dispatchDownloadProgress(downloadId, trimmedUrl, filename, resolvedMime, "failed", 0L, contentLength, 0L, 0);
+            return;
         }
 
         emitDownloadEvent(
