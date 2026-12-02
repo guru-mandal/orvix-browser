@@ -22,6 +22,7 @@ import {
   PlusSquare,
   Smartphone,
   Film,
+  Search,
 } from 'lucide-react';
 import {
   ActiveSheet,
@@ -59,6 +60,7 @@ interface BrowserMenuProps {
   onNewTab: (incognito: boolean) => void;
   onOpenAddToHomeScreen: () => void;
   onAddShortcut: () => void;
+  onFindInPage: () => void;
   onToggleDesktopSite: () => void;
   onToggleAdBlock: () => void;
   onToggleWhitelistCurrentSite: () => void;
@@ -94,6 +96,7 @@ export const BrowserMenu: React.FC<BrowserMenuProps> = ({
   onNewTab,
   onOpenAddToHomeScreen,
   onAddShortcut,
+  onFindInPage,
   onToggleDesktopSite,
   onToggleAdBlock,
   onToggleWhitelistCurrentSite,
@@ -285,6 +288,15 @@ export const BrowserMenu: React.FC<BrowserMenuProps> = ({
             metaHighlight={detectedMediaCount > 0}
             onClick={() => {
               onOpenDetectedMedia();
+              onClose();
+            }}
+          />
+          <MenuActionRow
+            icon={<Search className="w-[18px] h-[18px]" />}
+            label="Find in page"
+            disabled={!isSafeHttpUrl(currentUrl)}
+            onClick={() => {
+              onFindInPage();
               onClose();
             }}
           />
