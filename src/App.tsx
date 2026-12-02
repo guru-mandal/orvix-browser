@@ -57,7 +57,9 @@ import {
   nativeWebViewReload,
   nativeWebViewStop,
   openExternalAppIntent,
-  openNativeDownloadedFile,\n  installNativeApkFromDataUrl,\n  readNativeDownloadedFileForViewer,
+  openNativeDownloadedFile,
+  installNativeApkFromDataUrl,
+  readNativeDownloadedFileForViewer,
   pauseNativeDownload,
   registerAppLifecycleCleanup,
   registerExternalUrlIntentListener,
@@ -88,7 +90,8 @@ import {
 import { AddressBar } from './components/AddressBar';
 import { TabStrip } from './components/TabStrip';
 import { HomePage } from './components/HomePage';
-import { DownloadsPage } from './components/DownloadsPage';\nimport { FileViewerModal, FileViewerSource } from './components/FileViewerModal';
+import { DownloadsPage } from './components/DownloadsPage';
+import { FileViewerModal, FileViewerSource } from './components/FileViewerModal';
 import { WebViewport } from './components/WebViewport';
 import { TabSwitcher } from './components/TabSwitcher';
 import { BrowserMenu } from './components/BrowserMenu';
@@ -170,7 +173,8 @@ export default function App() {
   const [clipboardUrl, setClipboardUrl] = useState<string | null>(null);
   const [pinModal, setPinModal] = useState<PinModalState | null>(null);
   const [addToHomeOpen, setAddToHomeOpen] = useState(false);
-  const [downloadsOverlayOpen, setDownloadsOverlayOpen] = useState(false);\n  const [fileViewerSource, setFileViewerSource] = useState<FileViewerSource | null>(null);
+  const [downloadsOverlayOpen, setDownloadsOverlayOpen] = useState(false);
+  const [fileViewerSource, setFileViewerSource] = useState<FileViewerSource | null>(null);
   const [detectedMediaByTab, setDetectedMediaByTab] = useState<
     Record<string, DetectedMediaItem[]>
   >({});
@@ -3035,7 +3039,8 @@ export default function App() {
             onPauseDownload={handlePauseDownload}
             onResumeDownload={handleResumeDownload}
             onCancelDownload={handleCancelDownload}
-            onOpenDownload={handleOpenDownload}\n            onSelectLocalFile={handleSelectLocalFile}
+            onOpenDownload={handleOpenDownload}
+            onSelectLocalFile={handleSelectLocalFile}
             onShareDownload={(item) => {
               void shareUrlNative(item.url, item.filename).then((result) => {
                 if (result === 'copied') showToast('Download link copied');
