@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { convertFileSrc } from '@capacitor/core';
+import { Capacitor } from '@capacitor/core';
 import {
   Check,
   Clock,
@@ -169,11 +169,11 @@ function renderFileTypeIcon(item: DownloadItem) {
 }
 
 const DownloadImageThumbnail: React.FC<{ item: DownloadItem }> = ({ item }) => {
-  const [source, setSource] = useState(item.localUri ? convertFileSrc(item.localUri) : item.url);
+  const [source, setSource] = useState(item.localUri ? Capacitor.convertFileSrc(item.localUri) : item.url);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    setSource(item.localUri ? convertFileSrc(item.localUri) : item.url);
+    setSource(item.localUri ? Capacitor.convertFileSrc(item.localUri) : item.url);
     setFailed(false);
   }, [item.localUri, item.url]);
 
@@ -188,7 +188,7 @@ const DownloadImageThumbnail: React.FC<{ item: DownloadItem }> = ({ item }) => {
       loading="lazy"
       className="w-full h-full object-cover cursor-pointer"
       onError={() => {
-        if (item.localUri && source === convertFileSrc(item.localUri)) setSource(item.url);
+        if (item.localUri && source === Capacitor.convertFileSrc(item.localUri)) setSource(item.url);
         else setFailed(true);
       }}
     />
@@ -199,7 +199,7 @@ const DownloadVideoThumbnail: React.FC<{ item: DownloadItem }> = ({ item }) => {
   const [preview, setPreview] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
-  const src = item.localUri ? convertFileSrc(item.localUri) : item.url;
+  const src = item.localUri ? Capacitor.convertFileSrc(item.localUri) : item.url;
   const captureFrame = () => {
     const video = videoRef.current;
     if (!video || !video.videoWidth || !video.videoHeight) { setFailed(true); return; }
