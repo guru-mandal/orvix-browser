@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - master
+      - feature/universal-file-viewer
   workflow_dispatch:
 
 jobs:
