@@ -413,12 +413,11 @@ public class OrvixDownloadService extends Service {
                     task.totalBytes = existingLength + remaining;
                 }
             } else if (code >= 200 && code < 300) {
-                if (existingLength > 0L) {
-                    throw new IllegalStateException(
-                        "Server ignored the resume Range request. Partial file preserved; this server may not support resume."
-                    );
-                }
+                // The server ignored Range and returned the full resource (HTTP 200).
+                // Resume is unsupported for this URL, so safely restart from byte zero
+                // using this full response instead of leaving the task permanently failed.
                 appendMode = false;
+                task.downloadedBytes = 0L;
                 long len = getContentLengthCompat(conn);
                 if (len > 0) {
                     task.totalBytes = len;
