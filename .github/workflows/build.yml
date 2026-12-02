@@ -8,6 +8,7 @@ on:
       - feature/universal-file-viewer
       - feature/orvix-six-ui-native-updates
       - fix/download-resume-range
+      - fix/media-detection-playback
   workflow_dispatch:
 
 jobs:
