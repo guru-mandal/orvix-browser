@@ -647,10 +647,11 @@ export default function App() {
             ? {
                 ...t,
                 desktopSite: nextDesktop,
-                // Re-open the native WebView with the newly selected User-Agent.
-                // This avoids relying on a settings-only refresh that can leave the
-                // current document rendered with its previous mobile/desktop identity.
-                reloadKey: t.reloadKey + 1,
+                // Native WebView applies the per-tab User-Agent and viewport, then
+                // calls WebView.reload(). The preview iframe still needs reloadKey.
+                reloadKey: hasNativeOrvixWebView()
+                  ? t.reloadKey
+                  : t.reloadKey + 1,
               }
             : t
         )
