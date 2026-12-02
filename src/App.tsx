@@ -57,7 +57,7 @@ import {
   nativeWebViewReload,
   nativeWebViewStop,
   openExternalAppIntent,
-  openNativeDownloadedFile,\n  readNativeDownloadedFileForViewer,
+  openNativeDownloadedFile,\n  installNativeApkFromDataUrl,\n  readNativeDownloadedFileForViewer,
   pauseNativeDownload,
   registerAppLifecycleCleanup,
   registerExternalUrlIntentListener,
@@ -3109,7 +3109,9 @@ export default function App() {
             onClose={() => setFileViewerSource(null)}
             onOpenExternal={() => {
               if (fileViewerSource.isApk && fileViewerSource.dataUrl) {
-                showToast('Select an APK from Downloads to install it');
+                void installNativeApkFromDataUrl(fileViewerSource.dataUrl, fileViewerSource.name).then((opened) => {
+                  if (!opened) showToast('Unable to start APK installer');
+                });
               } else if (fileViewerSource.dataUrl) {
                 const anchor = document.createElement('a');
                 anchor.href = fileViewerSource.dataUrl;
