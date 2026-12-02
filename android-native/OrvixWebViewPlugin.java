@@ -3344,7 +3344,7 @@ public class OrvixWebViewPlugin extends Plugin {
         String script =
             "(function(){try{" +
             "var content='" + viewport + "';" +
-            "document.querySelectorAll('meta[name=\\\"viewport\\\"]').forEach(function(e){e.remove();});" +
+            "document.querySelectorAll('meta[name=viewport]').forEach(function(e){e.remove();});" +
             "var meta=document.createElement('meta');meta.name='viewport';meta.content=content;" +
             "var head=document.head||document.getElementsByTagName('head')[0];" +
             "if(head){head.appendChild(meta);}else{var observer=new MutationObserver(function(){if(document.head){document.head.appendChild(meta);observer.disconnect();}});observer.observe(document.documentElement,{childList:true,subtree:true});}" +
@@ -3356,7 +3356,15 @@ public class OrvixWebViewPlugin extends Plugin {
         if (tabId != null) {
             Boolean tabOverride = tabDesktopModes.get(tabId);
             if (tabOverride != null) {
-                return tabOverride ? DESKTOP_CHROME_UA : DEFAULT_MOBILE_UA;
+                if (tabOverride) return DESKTOP_CHROME_UA;
+                // A per-tab mobile override must not inherit a global desktop UA,
+                // but should still respect an explicitly selected custom/mobile UA.
+                if (activeUserAgent != null &&
+                    !activeUserAgent.isEmpty() &&
+                    !DESKTOP_CHROME_UA.equals(activeUserAgent)) {
+                    return activeUserAgent;
+                }
+                return DEFAULT_MOBILE_UA;
             }
         }
         if (desktopMode) {
