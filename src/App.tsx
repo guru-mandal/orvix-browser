@@ -2750,9 +2750,13 @@ export default function App() {
         resolvedFilename = `${resolvedFilename}.${ext}`;
       }
 
-      startFileDownload(item.url, false, {
+      // Open the same download confirmation dialog used by normal webpage downloads.
+      // Do not enqueue immediately: the user must be able to review/edit the filename first.
+      setPendingDownloadPrompt({
+        id: item.id || `dl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        url: item.url,
         filename: resolvedFilename,
-        totalBytes: item.sizeBytes,
+        contentLength: item.sizeBytes || 0,
         referer: item.referer || item.pageUrl || activeTab?.url,
         mimeType: item.mimeType,
         userAgent: item.userAgent,
