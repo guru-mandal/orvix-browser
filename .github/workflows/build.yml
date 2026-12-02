@@ -293,8 +293,8 @@ jobs:
             const fs = require("fs");
             const path = "android/app/build.gradle";
             let gradle = fs.readFileSync(path, "utf8");
-            gradle = gradle.replace(/versionCode\\s+(\\d+)/, (_, current) => "versionCode " + (Number(current) + 1));
-            gradle = gradle.replace(/versionName\\s+"[^"]+"/, "versionName \\"1.05.05\\"");
+            gradle = gradle.replace(/versionCode\s+(\d+)/, (_, current) => "versionCode " + (Number(current) + 1));
+            gradle = gradle.replace(/versionName\s+"[^"]+"/, "versionName " + String.fromCharCode(34) + "1.05.05" + String.fromCharCode(34));
             fs.writeFileSync(path, gradle, "utf8");
           '
 
