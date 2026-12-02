@@ -103,6 +103,9 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
   const [isPlaying, setIsPlaying] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
+  const [playbackRate, setPlaybackRate] = useState(1);
+  const [hlsLevels, setHlsLevels] = useState<Array<{ label: string; index: number }>>([]);
+  const [selectedHlsLevel, setSelectedHlsLevel] = useState(-1);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [isSeeking, setIsSeeking] = useState(false);
@@ -116,7 +119,8 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
   const activeProxyUrlRef = useRef<string | null>(null);
 
   const filteredAndSortedItems = useMemo(() => {
-    const filtered = items.filter((item) => {
+    const uniqueItems = Array.from(new Map(items.map((item) => [item.url.replace(/([?&])(range|rn|rbuf|alr|cpn|ump|srfvp)=[^&]*/gi, '$1').replace(/[?&]+$/, ''), item])).values());
+    const filtered = uniqueItems.filter((item) => {
       if (filter === 'audio') return item.mediaType === 'audio';
       if (filter === 'video') return item.mediaType === 'video';
       return true;
@@ -169,6 +173,9 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
     setPreviewError(false);
     setIsPlaying(false);
     setIsBuffering(false);
+    setPlaybackRate(1);
+    setHlsLevels([]);
+    setSelectedHlsLevel(-1);
     setCurrentTime(0);
     setDuration(0);
     setIsSeeking(false);
@@ -272,6 +279,8 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
     setIsBuffering(true);
     setCurrentTime(0);
     setDuration(0);
+    setHlsLevels([]);
+    setSelectedHlsLevel(-1);
 
     void (async () => {
       const proxied = await createNativePreviewProxyUrl({
@@ -343,6 +352,8 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
       hlsRef.current = hls;
 
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        setHlsLevels(hls.levels.map((level, index) => ({ label: `${level.height ? `${level.height}p` : `${Math.round((level.bitrate || 0) / 1000)} kbps`}${level.name ? ` · ${level.name}` : ''}`, index })));
+        setSelectedHlsLevel(-1);
         setIsBuffering(false);
         void mediaEl.play().catch(() => {
           // Autoplay may wait for user tap
@@ -420,6 +431,9 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
       el.pause();
     }
   };
+
+  const handlePlaybackRateChange = (rate: number) => { setPlaybackRate(rate); const el = getActiveMediaElement(); if (el) el.playbackRate = rate; };
+  const handleHlsLevelChange = (level: number) => { setSelectedHlsLevel(level); if (hlsRef.current) hlsRef.current.currentLevel = level; };
 
   const handleToggleMute = () => {
     const el = getActiveMediaElement();
@@ -685,8 +699,7 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
                       if (selectMode) {
                         toggleSelectItem(item.id);
                       } else {
-                        onDownloadItem(item);
-                        onClose();
+                        openPreview(item);
                       }
                     }}
                     className="flex-1 min-w-0 flex items-start gap-3 text-left"
@@ -735,9 +748,8 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
                         </span>
                       </div>
 
-                      <p className="text-[11.5px] font-mono text-[#8E959E] break-all line-clamp-2 leading-snug">
-                        {item.url}
-                      </p>
+                      <p className="text-[11.5px] font-mono text-[#8E959E] break-all line-clamp-2 leading-snug">{item.url}</p>
+                      <p className="mt-1 text-[10.5px] text-[#7F8790] truncate">{(() => { try { return new URL(item.pageUrl || item.url).hostname; } catch { return 'Unknown source'; } })()}{' · '}{new Date(item.detectedAt).toLocaleString()}{' · '}{item.sizeBytes ? sizeText : 'Size unknown'}</p>
                     </div>
                   </button>
 
@@ -1193,12 +1205,14 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
                   </div>
                 )}
 
-                {!isProxyActive && previewError && (
+                {previewItem.format === 'DASH' && <p className="text-[11.5px] text-sky-200 bg-sky-500/10 border border-sky-500/25 rounded-lg p-2.5">MPEG-DASH manifest detected. In-app DASH playback and separate audio/video track merging are not available yet. Downloading .mpd saves the manifest, not a merged video.</p>}
+                {previewError && (
                   <p className="text-[11.5px] text-amber-300 leading-relaxed bg-amber-500/10 border border-amber-500/25 rounded-lg p-2.5">
-                    Direct browser preview is restricted in web mode. Tap
-                    Download below to save this media file.
+                    Preview failed. The URL may have expired, require site cookies/referer, use an unsupported codec, or be DRM-protected. Reopen the source page and detect it again.
                   </p>
                 )}
+
+                {previewItem.mediaType === 'video' && <div className="flex flex-wrap items-center gap-2 rounded-lg bg-white/[0.04] p-2"><label className="text-[10.5px] text-[#9AA0A6]">Speed</label><select value={playbackRate} onChange={(e) => handlePlaybackRateChange(Number(e.target.value))} className="h-7 rounded-md bg-[#252A30] border border-white/10 px-2 text-[11px] text-white">{[0.5,0.75,1,1.25,1.5,2].map((rate) => <option key={rate} value={rate}>{rate}x</option>)}</select>{hlsLevels.length > 0 && <><label className="ml-1 text-[10.5px] text-[#9AA0A6]">Quality</label><select value={selectedHlsLevel} onChange={(e) => handleHlsLevelChange(Number(e.target.value))} className="h-7 rounded-md bg-[#252A30] border border-white/10 px-2 text-[11px] text-white"><option value={-1}>Auto</option>{hlsLevels.map((level) => <option key={level.index} value={level.index}>{level.label}</option>)}</select></>}</div>}
 
                 <div className="flex items-center justify-end gap-2 pt-1">
                   <button
