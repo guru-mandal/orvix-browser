@@ -308,21 +308,30 @@ public class OrvixDownloadService extends Service {
     }
 
     private void handleCancelDownload(String id) {
-        DownloadTask task = tasks.remove(id);
+        DownloadTask task = tasks.get(id);
         if (task == null) {
             stopIfIdle();
             return;
         }
+
+        // Set cancellation before removing the task so the worker can never
+        // observe a missing task and later publish a stale paused notification.
         task.cancelRequested.set(true);
         task.pauseRequested.set(false);
         task.speedBps = 0L;
         task.status = "canceled";
-        cleanupTempFile(task);
+        tasks.remove(id, task);
         clearHlsResumeState(task);
-        demoteForegroundIfMatches(task.notificationId);
+
+        // If a worker owns the file descriptor, let its finally block close it
+        // before deleting the partial file. Idle/paused tasks can be deleted now.
+        if (!task.running.get()) {
+            cleanupTempFile(task);
+        }
         if (notificationManager != null) {
             notificationManager.cancel(task.notificationId);
         }
+        demoteForegroundIfMatches(task.notificationId);
         emitTaskState(task);
         stopIfIdle();
     }
@@ -756,6 +765,7 @@ public class OrvixDownloadService extends Service {
             task.speedBps = 0L;
             task.status = "completed";
             cleanupTempFile(task);
+            clearHlsResumeState(task);
             tasks.remove(task.id);
 
             demoteForegroundIfMatches(task.notificationId);
