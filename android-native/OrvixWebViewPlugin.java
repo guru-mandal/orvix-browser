@@ -4954,7 +4954,7 @@ public class OrvixWebViewPlugin extends Plugin {
                     .build();
                 EditedMediaItem editedItem = new EditedMediaItem.Builder(mediaItem).build();
                 EditedMediaItemSequence sequence =
-                    new EditedMediaItemSequence.Builder(editedItem).build();
+                    new EditedMediaItemSequence(editedItem);
                 Composition composition = new Composition.Builder(sequence).build();
 
                 Transformer transformer = new Transformer.Builder(getContext())
