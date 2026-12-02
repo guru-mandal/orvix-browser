@@ -257,6 +257,7 @@ export const DownloadsPage: React.FC<DownloadsPageProps> = ({
   onResumeDownload,
   onCancelDownload,
   onOpenDownload,
+  onSelectLocalFile,
   onShareDownload,
   onCopyLink,
   onDeleteDownload,
