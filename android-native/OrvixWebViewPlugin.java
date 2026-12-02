@@ -388,7 +388,7 @@ public class OrvixWebViewPlugin extends Plugin {
         "if(window.__ORVIX_VIDEO_SNIFFER__)return;window.__ORVIX_VIDEO_SNIFFER__=true;" +
         "var seen=new Map();" +
         "var lastPushedTitle='';" +
-        "var mediaRe=/\\.(mp4|m4a|mp3|aac|m3u8|webm|ogg|opus|m4v|mov|mkv|flac|wav)(\\?|#|$)/i;" +
+        "var mediaRe=/\\.(mp4|m4a|mp3|aac|m3u8|mpd|webm|ogg|opus|m4v|mov|mkv|flac|wav)(\\?|#|$)/i;" +
         "var ytRe=/googlevideo\\.com\\/videoplayback/i;" +
         "var skipRe=/\\.(ts|m4s|vtt|srt|jpg|jpeg|png|webp|gif|svg|css|js|woff2?|ttf|ico)(\\?|#|$)/i;" +
         "var suffixRe=/\\s*(?:[-–—|•·:]\\s*(?:YouTube|JioSaavn|Listen\\s+on\\s+JioSaavn|Spotify|SoundCloud|Instagram|Facebook|X|Twitter|Gaana|Wynk\\s*Music?|Apple\\s*Music|Amazon\\s*Music|Vimeo|Dailymotion|Twitch|TikTok|Hungama|Watch\\s+Online|Free\\s+Download|Online\\s+Music|Songs?\\s+Download).*|\\s+on\\s+(?:JioSaavn|YouTube|Spotify|SoundCloud|Instagram|Facebook|X|Twitter))$/i;" +
@@ -446,6 +446,7 @@ public class OrvixWebViewPlugin extends Plugin {
         "function detectFmt(u,m){" +
         "var l=(u||'').toLowerCase();var p=l.split('?')[0].split('#')[0];var ml=(m||'').toLowerCase();" +
         "if(p.endsWith('.m3u8')||l.indexOf('format=m3u8')!==-1||ml.indexOf('mpegurl')!==-1)return 'M3U8';" +
+        "if(p.endsWith('.mpd')||ml.indexOf('dash+xml')!==-1)return 'DASH';" +
         "if(p.endsWith('.m4a')||ml.indexOf('audio/mp4')!==-1||ml.indexOf('audio/x-m4a')!==-1)return 'M4A';" +
         "if(p.endsWith('.mp3')||ml.indexOf('audio/mpeg')!==-1)return 'MP3';" +
         "if(p.endsWith('.aac')||ml.indexOf('audio/aac')!==-1)return 'AAC';" +
@@ -2524,6 +2525,9 @@ public class OrvixWebViewPlugin extends Plugin {
         if (pathPart.endsWith(".m3u8") || lower.contains("format=m3u8")) {
             format = "M3U8";
             mimeType = "application/vnd.apple.mpegurl";
+        } else if (pathPart.endsWith(".mpd") || lower.contains("dash+xml")) {
+            format = "DASH";
+            mimeType = "application/dash+xml";
         } else if (pathPart.endsWith(".m4a")) {
             format = "M4A";
             mimeType = "audio/mp4";
