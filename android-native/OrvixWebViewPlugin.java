@@ -153,7 +153,7 @@ public class OrvixWebViewPlugin extends Plugin {
         "var origOpen=window.open;window.open=function(url){var u=String(url||'');var b=bridge();if(b&&u){var low=u.toLowerCase();if(low.indexOf('blob:')===0||low.indexOf('data:')===0){if(typeof b.startDownload==='function')b.startDownload(u,'','');else b.requestDownload(u,'','');return null;}if(direct(u)&&typeof b.startDownload==='function'){b.startDownload(u,'','');return null;}}return origOpen.apply(this,arguments);};" +
         "document.addEventListener('click',function(e){var a=e.target&&e.target.closest?e.target.closest('a[href]'):null;if(!a)return;var href=a.href||a.getAttribute('href')||'';var low=href.toLowerCase();var b=bridge();if(!b)return;" +
         "if(low.indexOf('blob:')===0||low.indexOf('data:')===0){if(typeof b.startDownload==='function'){b.startDownload(href,a.getAttribute('download')||'',a.getAttribute('type')||'');e.preventDefault();}else if(typeof b.requestDownload==='function'){b.requestDownload(href,a.getAttribute('download')||'',a.getAttribute('type')||'');e.preventDefault();}return;}" +
-        "if(direct(href)&&typeof b.startDownload==='function'){b.startDownload(href,a.getAttribute('download')||'',a.getAttribute('type')||'');e.preventDefault();}" +
+        "if((direct(href)||a.hasAttribute('download'))&&typeof b.startDownload==='function'){b.startDownload(href,a.getAttribute('download')||'',a.getAttribute('type')||'');e.preventDefault();}" +
         "},true);" +
         "})();";
     private static final byte[] EMPTY_GIF_BYTES = new byte[] {
