@@ -88,7 +88,7 @@ const ShortcutFavicon: React.FC<{ shortcut: SpeedDialShortcut }> = ({ shortcut }
     if (host.includes('telegram.org')) {
       return <svg viewBox="0 0 32 32" className="w-7 h-7" aria-hidden="true"><circle cx="16" cy="16" r="14" fill="#229ED9"/><path d="m7.2 15.4 16.9-6.5-3.2 15.1-5.1-4.1-2.7 2.6.5-5.5 8.1-6.2-10 5.1z" fill="white"/></svg>;
     }
-    return <span className="text-xs font-bold text-white" style={{color: shortcut.accent}}>{shortcut.shortCode}</span>;
+    return <span className="text-xs font-bold text-white">{shortcut.shortCode}</span>;
   })();
 
   const isKnownBrand = /youtube\.com|youtu\.be|github\.com|cricbuzz\.com|telegram\.org/i.test(hostname);
