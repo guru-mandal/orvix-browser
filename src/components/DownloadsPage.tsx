@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { convertFileSrc } from '@capacitor/core';
 import {
   Check,
   Clock,
@@ -118,8 +119,8 @@ function formatDateGroupHeader(timestamp: number): string {
   const dayDiff = Math.round((startOfToday - startOfDate) / (24 * 60 * 60 * 1000));
   const formatted = `${date.getDate()} ${MONTHS_SHORT[date.getMonth()]} ${date.getFullYear()}`;
 
-  if (dayDiff === 0) return `Today - ${formatted}`;
-  if (dayDiff === 1) return `Yesterday - ${formatted}`;
+  if (dayDiff === 0) return 'Today';
+  if (dayDiff === 1) return 'Yesterday';
   return formatted;
 }
 
@@ -168,11 +169,11 @@ function renderFileTypeIcon(item: DownloadItem) {
 }
 
 const DownloadImageThumbnail: React.FC<{ item: DownloadItem }> = ({ item }) => {
-  const [source, setSource] = useState(item.localUri || item.url);
+  const [source, setSource] = useState(item.localUri ? convertFileSrc(item.localUri) : item.url);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    setSource(item.localUri || item.url);
+    setSource(item.localUri ? convertFileSrc(item.localUri) : item.url);
     setFailed(false);
   }, [item.localUri, item.url]);
 
@@ -187,7 +188,7 @@ const DownloadImageThumbnail: React.FC<{ item: DownloadItem }> = ({ item }) => {
       loading="lazy"
       className="w-full h-full object-cover cursor-pointer"
       onError={() => {
-        if (item.localUri && source === item.localUri) setSource(item.url);
+        if (item.localUri && source === convertFileSrc(item.localUri)) setSource(item.url);
         else setFailed(true);
       }}
     />
@@ -329,9 +330,7 @@ export const DownloadsPage: React.FC<DownloadsPageProps> = ({
       aria-modal="true"
       aria-label="Downloads"
       className={`fixed inset-0 z-50 pt-safe flex flex-col overflow-hidden transition-colors duration-200 ${
-        isIncognito
-          ? 'bg-[#140E24] text-violet-50'
-          : 'bg-[#F8FAFC] dark:bg-[#121516] text-slate-900 dark:text-[#E8EAED]'
+        isIncognito ? 'bg-[#140E24] text-violet-50' : 'bg-[#0f1211] text-[#E8EAED]'
       }`}
     >
       {/* Scrollable Main Content */}
@@ -460,7 +459,7 @@ export const DownloadsPage: React.FC<DownloadsPageProps> = ({
           ) : (
             <div className="flex-1 flex flex-col">
               {/* Horizontal Filter Chips Row: ✓ All, ♪ Audio, Images, Other, Videos */}
-              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-3 mb-2">
+              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-3 mb-2 pr-4 -mr-4 overscroll-x-contain">
                 {FILTER_CHIPS.map((chip) => {
                   const selected = activeChip === chip.id;
                   return (
@@ -468,13 +467,13 @@ export const DownloadsPage: React.FC<DownloadsPageProps> = ({
                       key={chip.id}
                       type="button"
                       onClick={() => setActiveChip(chip.id)}
-                      className={`inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg text-[13px] font-medium border transition-colors whitespace-nowrap shrink-0 ${
+                      className={`inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full text-[13px] font-medium border transition-colors whitespace-nowrap shrink-0 ${
                         selected
-                          ? 'bg-teal-600/15 dark:bg-[#123E40] border-teal-500/40 dark:border-[#1E5C5F] text-teal-800 dark:text-[#86EFE6]'
+                          ? 'bg-[#1e3a34] border-[#1e3a34] text-[#5eead4]'
                           : 'bg-transparent border-slate-300 dark:border-white/15 text-slate-600 dark:text-[#C4C7C5] hover:bg-black/5 dark:hover:bg-white/[0.06]'
                       }`}
                     >
-                      {chip.id === 'all' && selected && (
+                      {selected && (
                         <Check className="w-3.5 h-3.5 shrink-0" strokeWidth={2.5} />
                       )}
                       {chip.id === 'audio' && (
@@ -553,7 +552,7 @@ export const DownloadsPage: React.FC<DownloadsPageProps> = ({
                             >
                               <div className="flex items-center gap-3.5">
                                 {/* Left: Rounded Square File-Type Icon */}
-                                <div className="w-12 h-12 rounded-xl bg-slate-200/80 dark:bg-[#22262A] border border-slate-300/60 dark:border-white/[0.07] flex items-center justify-center shrink-0 overflow-hidden">
+                                <div className="w-[52px] h-[52px] rounded-xl bg-[#1c2422] border border-white/[0.06] flex items-center justify-center shrink-0 overflow-hidden">
                                   {item.category === 'images' || /^(jpe?g|png|webp|gif|bmp|avif|heic|svg)$/i.test(item.extension) ? (
                                     <DownloadImageThumbnail item={item} />
                                   ) : renderFileTypeIcon(item)}
@@ -654,17 +653,17 @@ export const DownloadsPage: React.FC<DownloadsPageProps> = ({
                               {/* Live Progress Bar & Pause / Resume + Cancel Controls */}
                               {!isCompleted && (
                                 <div className="mt-2.5 pl-[54px] space-y-2">
-                                  <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-white/10 overflow-hidden">
+                                  <div className="h-1 w-full rounded-full bg-white/10 overflow-hidden">
                                     <div
                                       className={`h-full rounded-full transition-all duration-300 ${
                                         item.status === 'failed' ||
                                         item.status === 'canceled'
                                           ? 'bg-rose-500'
                                           : item.status === 'paused'
-                                          ? 'bg-amber-500'
+                                          ? 'bg-[#f59e0b]'
                                           : item.status === 'scheduled'
                                           ? 'bg-sky-500'
-                                          : 'bg-teal-400'
+                                           : 'bg-[#10b981]'
                                       }`}
                                       style={{
                                         width: `${Math.min(
@@ -725,14 +724,8 @@ export const DownloadsPage: React.FC<DownloadsPageProps> = ({
           )}
         </div>
 
-        {/* Preserved Subtle Green Guru Footer */}
-        <footer className="shrink-0 py-5 pb-safe px-4 text-center select-none">
-          <p className="text-xs sm:text-[13px] font-medium text-emerald-600 dark:text-emerald-400">
-            Made with ❤️ by Guru
-          </p>
-          <p className="mt-1 text-[11.5px] text-emerald-700/80 dark:text-emerald-400/75">
-            © 2026 Orvix Browser. All Rights Reserved.
-          </p>
+        <footer className="mt-auto shrink-0 py-6 pb-safe px-4 text-center select-none">
+          <p className="text-[12px] text-[#6b7280]">Orvix V1.05.05</p>
         </footer>
       </div>
 
