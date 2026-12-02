@@ -2750,7 +2750,7 @@ export default function App() {
           onTogglePinTab={handleTogglePinTab}
           onReorderTabs={handleReorderTabs}
           onNewTab={() => handleNewTab(effectiveIncognito)}
-        />
+        />}
 
         {/* Row 2: Clean Minimal Wide-Pill Toolbar */}
         <AddressBar
