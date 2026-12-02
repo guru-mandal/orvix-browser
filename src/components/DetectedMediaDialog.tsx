@@ -53,6 +53,12 @@ function isHlsMediaItem(item: DetectedMediaItem): boolean {
   return cleanUrl.endsWith('.m3u8') || item.url.toLowerCase().includes('format=m3u8');
 }
 
+function isDashMediaItem(item: DetectedMediaItem): boolean {
+  if (item.format?.toUpperCase() === 'DASH') return true;
+  if (item.mimeType?.toLowerCase().includes('dash+xml')) return true;
+  return /\.mpd(?:$|[?#])/i.test(item.url);
+}
+
 interface DetectedMediaDialogProps {
   items: DetectedMediaItem[];
   topOffsetPx?: number;
@@ -154,11 +160,11 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
   }, []);
 
   const handleExportDashMp4 = async () => {
-    if (!previewItem || previewItem.format !== 'DASH' || drmDetected || isExportingDash) return;
+    if (!previewItem || !isDashMediaItem(previewItem) || drmDetected || isExportingDash) return;
     setIsExportingDash(true);
     setDashExportMessage('');
     const base = (previewItem.filename || previewItem.title || 'orvix-video')
-      .replace(/\\.[a-z0-9]{1,5}$/i, '')
+      .replace(/\.[a-z0-9]{1,5}$/i, '')
       .replace(/[^a-z0-9-_]+/gi, '_')
       .replace(/^_+|_+$/g, '')
       .slice(0, 64) || 'orvix-video';
@@ -166,6 +172,9 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
       const result = await mergeNativeDashToMp4({
         url: previewItem.url,
         filename: base + '.mp4',
+        referer: previewItem.referer || previewItem.pageUrl || undefined,
+        userAgent: previewItem.userAgent || undefined,
+        cookies: previewItem.cookies || undefined,
       });
       if (!result) {
         setDashExportMessage('MP4 export is available in the Android APK build only.');
@@ -414,8 +423,7 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
       hlsRef.current = null;
     }
 
-    const useDash = previewItem.format === 'DASH' ||
-      Boolean(previewItem.mimeType?.toLowerCase().includes('dash+xml'));
+    const useDash = isDashMediaItem(previewItem);
     const useHls = isHlsMediaItem(previewItem);
     let mediaRecoveryAttempts = 0;
     let networkRecoveryAttempts = 0;
@@ -427,6 +435,15 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
       // The manifest/segment host must permit cross-origin requests (CORS).
       try {
         const player = dashjs.MediaPlayer().create();
+        // Ask dash.js to send the WebView's site cookies on cross-origin requests
+        // when the media host permits credentialed CORS. Native export receives
+        // the explicitly captured Cookie/Referer/User-Agent headers separately.
+        try {
+          ['MPD', 'MediaSegment', 'InitializationSegment', 'IndexSegment', 'BitstreamSwitchingSegment']
+            .forEach((type) => player.setXHRWithCredentialsForType(type, true));
+        } catch {
+          // Older dash.js builds may not expose per-request credential controls.
+        }
         dashPlayerRef.current = player;
         player.on(dashjs.MediaPlayer.events.STREAM_INITIALIZED, () => {
           try {
@@ -1310,7 +1327,7 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
                   </div>
                 )}
 
-                {previewItem.format === 'DASH' && (
+                {isDashMediaItem(previewItem) && (
                   <div className="space-y-2">
                     <p className="text-[11.5px] text-sky-200 bg-sky-500/10 border border-sky-500/25 rounded-lg p-2.5">
                       MPEG-DASH playback is enabled. The Android export engine can combine the selected audio and video representations into one MP4 when the manifest is unencrypted and its codecs are supported.
