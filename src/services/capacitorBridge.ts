@@ -182,9 +182,6 @@ interface CapacitorWindow extends Window {
             userAgent?: string;
             cookies?: string;
             contentLength?: number;
-            referer?: string;
-            userAgent?: string;
-            cookies?: string;
             downloadedBytes?: number;
             totalBytes?: number;
             speedBps?: number;
