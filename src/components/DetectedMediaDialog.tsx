@@ -164,7 +164,7 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
     setIsExportingDash(true);
     setDashExportMessage('');
     const base = (previewItem.filename || previewItem.title || 'orvix-video')
-      .replace(/\\.[a-z0-9]{1,5}$/i, '')
+      .replace(/\.[a-z0-9]{1,5}$/i, '')
       .replace(/[^a-z0-9-_]+/gi, '_')
       .replace(/^_+|_+$/g, '')
       .slice(0, 64) || 'orvix-video';
