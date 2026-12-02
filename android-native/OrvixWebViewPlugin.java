@@ -1463,6 +1463,7 @@ public class OrvixWebViewPlugin extends Plugin {
                     return;
                 }
                 injectViewportMeta(view, Boolean.TRUE.equals(tabDesktopModes.get(tabId)));
+                injectResponsiveTableOptimization(view);
                 recordTabUrl(tabId, url);
                 injectActiveScripts(tabId, view);
                 updateVideoFabVisibilityOnUiThread();
@@ -3437,6 +3438,48 @@ public class OrvixWebViewPlugin extends Plugin {
             "var meta=document.createElement('meta');meta.name='viewport';meta.content=content;" +
             "var head=document.head||document.getElementsByTagName('head')[0];" +
             "if(head){head.appendChild(meta);}else{var observer=new MutationObserver(function(){if(document.head){document.head.appendChild(meta);observer.disconnect();}});observer.observe(document.documentElement,{childList:true,subtree:true});}" +
+            "}catch(e){}})();";
+        webView.evaluateJavascript(script, null);
+    }
+
+    /**
+     * Makes data tables usable on narrow mobile screens without crushing wide spreadsheets.
+     * Small tables fit the viewport; genuinely wide tables get a touch-friendly horizontal
+     * scroller while retaining their natural column widths. Re-applies when dynamic pages
+     * add rows/columns or the device orientation changes.
+     */
+    private void injectResponsiveTableOptimization(WebView webView) {
+        if (webView == null) return;
+        String script =
+            "(function(){try{" +
+            "if(window.__ORVIX_TABLE_FIT__)return;window.__ORVIX_TABLE_FIT__=true;" +
+            "var STYLE=' .orvix-table-scroll{display:block!important;max-width:100%!important;overflow-x:auto!important;overflow-y:hidden!important;-webkit-overflow-scrolling:touch!important;overscroll-behavior-x:contain!important;margin:8px 0!important;}'+ " +
+            " 'table{max-width:100%;border-collapse:collapse;}'+ " +
+            " 'th,td{overflow-wrap:anywhere;word-break:normal;}'+ " +
+            " '.orvix-table-scroll table{max-width:none!important;margin:0!important;}'+ " +
+            " '@media(max-width:600px){table:not(.orvix-wide-table){font-size:clamp(11px,2.8vw,14px)!important;}table:not(.orvix-wide-table) th,table:not(.orvix-wide-table) td{padding:4px 6px!important;}}';" +
+            "var style=document.createElement('style');style.id='orvix-responsive-table-style';style.textContent=STYLE;(document.head||document.documentElement).appendChild(style);" +
+            "function fitTables(){var tables=document.querySelectorAll('table');for(var i=0;i<tables.length;i++){" +
+            "var t=tables[i];if(!t||!t.isConnected)continue;" +
+            "var parent=t.parentElement;" +
+            "if(!parent||!parent.classList.contains('orvix-table-scroll')){" +
+            "var wrap=document.createElement('div');wrap.className='orvix-table-scroll';" +
+            "if(parent){parent.insertBefore(wrap,t);wrap.appendChild(t);}else{continue;}" +
+            "}" +
+            "var box=t.parentElement;var available=Math.max(240,(box.clientWidth||document.documentElement.clientWidth||window.innerWidth)-2);" +
+            "t.classList.remove('orvix-wide-table');" +
+            "t.style.width='auto';t.style.minWidth='0';" +
+            "var natural=Math.max(t.scrollWidth,t.getBoundingClientRect().width);" +
+            "var columns=t.rows&&t.rows.length?t.rows[0].cells.length:0;" +
+            "if(columns>0&&columns<=5&&natural<=available*1.35){t.style.width='100%';t.style.tableLayout='auto';}" +
+            "else if(natural>available*1.05||columns>5){t.classList.add('orvix-wide-table');t.style.width='max-content';t.style.minWidth='100%';}" +
+            "else{t.style.width='100%';}" +
+            "box.style.overflowX='auto';box.style.maxWidth='100%';" +
+            "}}}" +
+            "var scheduled=false;function schedule(){if(scheduled)return;scheduled=true;requestAnimationFrame(function(){scheduled=false;fitTables();});}" +
+            "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',schedule,{once:true});else schedule();" +
+            "if(window.MutationObserver){var mo=new MutationObserver(schedule);mo.observe(document.documentElement,{childList:true,subtree:true});}" +
+            "window.addEventListener('resize',schedule,{passive:true});window.addEventListener('orientationchange',schedule,{passive:true});" +
             "}catch(e){}})();";
         webView.evaluateJavascript(script, null);
     }
