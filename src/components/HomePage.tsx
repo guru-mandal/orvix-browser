@@ -91,8 +91,12 @@ const ShortcutFavicon: React.FC<{ shortcut: SpeedDialShortcut }> = ({ shortcut }
     return <span className="text-xs font-bold text-white" style={{color: shortcut.accent}}>{shortcut.shortCode}</span>;
   })();
 
+  const isKnownBrand = /youtube\.com|youtu\.be|github\.com|cricbuzz\.com|telegram\.org/i.test(hostname);
   return (
-    <span className="w-11 h-11 rounded-full bg-[#1e2022] border border-white/[0.08] shadow-sm flex items-center justify-center shrink-0 overflow-hidden">
+    <span
+      className="w-11 h-11 rounded-full border border-white/[0.08] shadow-sm flex items-center justify-center shrink-0 overflow-hidden"
+      style={{ backgroundColor: failed && !isKnownBrand ? shortcut.accent : '#1e2022' }}
+    >
       {!failed && favicon ? (
         <img src={favicon} alt="" width={28} height={28} loading="lazy" referrerPolicy="no-referrer" className="w-7 h-7 object-contain" onError={() => setFailed(true)} />
       ) : fallbackLogo}
