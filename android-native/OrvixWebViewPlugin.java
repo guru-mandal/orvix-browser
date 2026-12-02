@@ -150,9 +150,9 @@ public class OrvixWebViewPlugin extends Plugin {
         "var ext=['.apk','.xapk','.apks','.zip','.rar','.7z','.pdf','.mp3','.m4a','.aac','.wav','.mp4','.m4v','.mov','.mkv','.webm','.avi','.jpg','.jpeg','.png','.gif','.webp','.doc','.docx','.xls','.xlsx','.ppt','.pptx','.tar','.gz','.iso'];" +
         "function direct(u){var p=String(u||'').toLowerCase().split('?')[0].split('#')[0];return ext.some(function(x){return p.endsWith(x);});}" +
         "function bridge(){return window.OrvixDownloadBridge;}" +
-        "var origOpen=window.open;window.open=function(url){var u=String(url||'');var b=bridge();if(b&&u){var low=u.toLowerCase();if(low.indexOf('blob:')===0||low.indexOf('data:')===0){b.requestDownload(u,'','');return null;}if(direct(u)&&typeof b.startDownload==='function'){b.startDownload(u,'','');return null;}}return origOpen.apply(this,arguments);};" +
+        "var origOpen=window.open;window.open=function(url){var u=String(url||'');var b=bridge();if(b&&u){var low=u.toLowerCase();if(low.indexOf('blob:')===0||low.indexOf('data:')===0){if(typeof b.startDownload==='function')b.startDownload(u,'','');else b.requestDownload(u,'','');return null;}if(direct(u)&&typeof b.startDownload==='function'){b.startDownload(u,'','');return null;}}return origOpen.apply(this,arguments);};" +
         "document.addEventListener('click',function(e){var a=e.target&&e.target.closest?e.target.closest('a[href]'):null;if(!a)return;var href=a.href||a.getAttribute('href')||'';var low=href.toLowerCase();var b=bridge();if(!b)return;" +
-        "if(low.indexOf('blob:')===0||low.indexOf('data:')===0){if(typeof b.requestDownload==='function'){b.requestDownload(href,a.getAttribute('download')||'',a.getAttribute('type')||'');e.preventDefault();}return;}" +
+        "if(low.indexOf('blob:')===0||low.indexOf('data:')===0){if(typeof b.startDownload==='function'){b.startDownload(href,a.getAttribute('download')||'',a.getAttribute('type')||'');e.preventDefault();}else if(typeof b.requestDownload==='function'){b.requestDownload(href,a.getAttribute('download')||'',a.getAttribute('type')||'');e.preventDefault();}return;}" +
         "if(direct(href)&&typeof b.startDownload==='function'){b.startDownload(href,a.getAttribute('download')||'',a.getAttribute('type')||'');e.preventDefault();}" +
         "},true);" +
         "})();";
@@ -758,7 +758,7 @@ public class OrvixWebViewPlugin extends Plugin {
         "var finished=false,observer=null,timer=null;var cls='orvix-image-shimmer';" +
         "function clearImg(img){if(img&&img.classList)img.classList.remove(cls);}" +
         "function watch(img){if(!img||finished||img.tagName!=='IMG'||img.getAttribute('src')==='')return;if(img.complete){clearImg(img);return;}if(img.__orvixImageShimmerWatching){if(!img.classList.contains(cls))img.classList.add(cls);return;}img.__orvixImageShimmerWatching=true;img.classList.add(cls);var done=function(){img.__orvixImageShimmerWatching=false;clearImg(img);};img.addEventListener('load',done,{once:true});img.addEventListener('error',done,{once:true});}" +
-        "function scan(root){if(finished||!root)return;if(root.nodeType===1&&root.tagName==='IMG')watch(root);if(root.querySelectorAll){var imgs=root.querySelectorAll('img:not([src=""])');for(var i=0;i<imgs.length;i++)watch(imgs[i]);}}" +
+        "function scan(root){if(finished||!root)return;if(root.nodeType===1&&root.tagName==='IMG')watch(root);if(root.querySelectorAll){var imgs=root.querySelectorAll('img:not([src=\"\"])');for(var i=0;i<imgs.length;i++)watch(imgs[i]);}}" +
         "function cleanup(){if(finished)return;finished=true;if(timer)clearTimeout(timer);if(observer)observer.disconnect();var imgs=document.querySelectorAll('.'+cls);for(var i=0;i<imgs.length;i++)clearImg(imgs[i]);}" +
         "function start(){if(finished)return;scan(document);if(window.MutationObserver){observer=new MutationObserver(function(records){for(var i=0;i<records.length;i++){var r=records[i];if(r.type==='attributes'&&r.attributeName==='src'){r.target.__orvixImageShimmerWatching=false;clearImg(r.target);watch(r.target);}else{for(var j=0;j<r.addedNodes.length;j++)scan(r.addedNodes[j]);}}});observer.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src']});}window.addEventListener('load',cleanup,{once:true});timer=setTimeout(cleanup,3500);if(document.readyState==='complete')setTimeout(cleanup,0);}" +
         "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start,{once:true});else start();" +
@@ -1493,6 +1493,14 @@ public class OrvixWebViewPlugin extends Plugin {
                 // - Legitimate user-initiated links/buttons (including cross-domain download &
                 //   countdown/verification pages) -> loaded cleanly in the active tab
                 final WebView transportWebView = new WebView(getContext());
+                WebSettings transportSettings = transportWebView.getSettings();
+                transportSettings.setJavaScriptEnabled(true);
+                transportSettings.setDomStorageEnabled(true);
+                transportSettings.setDatabaseEnabled(true);
+                transportSettings.setUserAgentString(view.getSettings().getUserAgentString());
+                CookieManager transportCookies = CookieManager.getInstance();
+                transportCookies.setAcceptCookie(!isIncognito);
+                transportCookies.setAcceptThirdPartyCookies(transportWebView, !isIncognito);
                 final boolean[] destroyed = new boolean[] { false };
                 final Runnable cleanupTransport = new Runnable() {
                     @Override
