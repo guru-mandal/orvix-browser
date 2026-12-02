@@ -72,7 +72,6 @@ import {
   removeNativeDetectedMedia,
   resumeNativeDownload,
   savePageOfflineSnapshot,
-  setNativeTabDesktopMode,
   shareImageNative,
   shareUrlNative,
   syncNativeAdBlock,
