@@ -93,6 +93,7 @@ import { AddressBar } from './components/AddressBar';
 import { TabStrip } from './components/TabStrip';
 import { HomePage } from './components/HomePage';
 import { DownloadsPage } from './components/DownloadsPage';
+import { DownloadPromptDialog } from './components/DownloadPromptDialog';
 import { FileViewerModal, FileViewerSource } from './components/FileViewerModal';
 import { WebViewport } from './components/WebViewport';
 import { TabSwitcher } from './components/TabSwitcher';
@@ -117,6 +118,17 @@ import {
   computeImageDragHitAction,
 } from './components/ImageDragActionBar';
 import { Toast } from './components/Toast';
+
+interface PendingDownloadPrompt {
+  id: string;
+  url: string;
+  filename: string;
+  contentLength: number;
+  referer?: string;
+  mimeType?: string;
+  userAgent?: string;
+  cookies?: string;
+}
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -159,6 +171,7 @@ export default function App() {
   const [bookmarks, setBookmarks] = useState<BookmarkItem[]>([]);
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [downloads, setDownloads] = useState<DownloadItem[]>([]);
+  const [pendingDownloadPrompt, setPendingDownloadPrompt] = useState<PendingDownloadPrompt | null>(null);
   const [shieldStats, setShieldStats] = useState<ShieldStats>({
     adsBlocked: 0,
     trackersBlocked: 0,
@@ -910,15 +923,41 @@ export default function App() {
           prev.map((t) => (t.id === tabId ? { ...t, title } : t))
         );
       },
-      onDownloadRequested: ({ id, url, filename, contentLength, nativeHandled }) => {
-        if (url) {
-          startFileDownload(url, false, {
-            id,
-            filename,
-            totalBytes: contentLength,
-            skipNativeTrigger: Boolean(nativeHandled),
+      onDownloadRequested: ({
+        id,
+        url,
+        filename,
+        contentLength,
+        nativeHandled,
+        referer,
+        mimetype,
+        userAgent,
+        cookies,
+      }) => {
+        if (!url) return;
+        if (!nativeHandled) {
+          setPendingDownloadPrompt({
+            id: id || `dl-${Date.now()}`,
+            url,
+            filename: filename || extractDownloadMetadata(url).filename,
+            contentLength: contentLength || 0,
+            referer,
+            mimeType: mimetype,
+            userAgent,
+            cookies,
           });
+          return;
         }
+        startFileDownload(url, false, {
+          id,
+          filename,
+          totalBytes: contentLength,
+          skipNativeTrigger: true,
+          referer,
+          mimeType: mimetype,
+          userAgent,
+          cookies,
+        });
       },
       onDownloadProgress: ({
         id,
@@ -3242,6 +3281,32 @@ export default function App() {
             hoveredAction={imageDragHoveredAction}
             topOffsetPx={(scrollBarHidden ? 0 : topBarHeight) + 18}
             zoneRefs={imageDragZoneRefs}
+          />
+        )}
+
+        {pendingDownloadPrompt && (
+          <DownloadPromptDialog
+            filename={pendingDownloadPrompt.filename}
+            url={pendingDownloadPrompt.url}
+            settings={settings}
+            onClose={() => setPendingDownloadPrompt(null)}
+            onOpenSettings={() => {
+              setPendingDownloadPrompt(null);
+              setDownloadsOverlayOpen(true);
+            }}
+            onStart={(confirmedFilename) => {
+              const request = pendingDownloadPrompt;
+              setPendingDownloadPrompt(null);
+              startFileDownload(request.url, false, {
+                id: request.id,
+                filename: confirmedFilename,
+                totalBytes: request.contentLength,
+                referer: request.referer,
+                mimeType: request.mimeType,
+                userAgent: request.userAgent,
+                cookies: request.cookies,
+              });
+            }}
           />
         )}
 

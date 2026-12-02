@@ -3608,6 +3608,24 @@ public class OrvixWebViewPlugin extends Plugin {
         final long contentLength,
         final String explicitCookies
     ) {
+        enqueueNativeDownload(
+            tabId, providedDownloadId, url, userAgent, contentDisposition,
+            mimetype, refererUrl, contentLength, explicitCookies, false
+        );
+    }
+
+    private void enqueueNativeDownload(
+        final String tabId,
+        final String providedDownloadId,
+        final String url,
+        final String userAgent,
+        final String contentDisposition,
+        final String mimetype,
+        final String refererUrl,
+        final long contentLength,
+        final String explicitCookies,
+        final boolean startImmediately
+    ) {
         if (url == null || url.trim().isEmpty()) return;
         final String trimmedUrl = url.trim();
         final String lowerUrl = trimmedUrl.toLowerCase(Locale.ROOT);
@@ -3699,6 +3717,22 @@ public class OrvixWebViewPlugin extends Plugin {
             } catch (Exception ignored) {
                 // Leave empty if unparseable
             }
+        }
+
+        if (!startImmediately) {
+            JSObject request = new JSObject();
+            request.put("id", downloadId);
+            request.put("tabId", tabId != null ? tabId : "");
+            request.put("url", trimmedUrl);
+            request.put("filename", filename);
+            request.put("mimetype", resolvedMime);
+            request.put("contentLength", contentLength);
+            request.put("nativeHandled", false);
+            request.put("referer", effectiveReferer);
+            request.put("userAgent", effectiveUa);
+            request.put("cookies", cookies != null ? cookies : "");
+            notifyListeners("downloadRequested", request);
+            return;
         }
 
         Intent serviceIntent = new Intent(getContext(), OrvixDownloadService.class);
@@ -5370,7 +5404,8 @@ public class OrvixWebViewPlugin extends Plugin {
             mimeType,
             referer,
             -1,
-            cookies
+            cookies,
+            true
         );
         call.resolve();
     }
