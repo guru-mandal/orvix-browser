@@ -24,6 +24,7 @@ import {
   isCapacitorNative,
   openInNativeBrowser,
   openNativeWebView,
+  setNativeTabDesktopMode,
   setNativeWebViewVisible,
   updateNativeWebViewBounds,
 } from '../services/capacitorBridge';
@@ -156,6 +157,7 @@ export const WebViewport: React.FC<WebViewportProps> = ({
   const gestureRef = useRef<GestureSession | null>(null);
   const pullSessionRef = useRef<PullRefreshSession | null>(null);
   const lastNavRef = useRef<{ tabId: string; reloadKey: number } | null>(null);
+  const lastDesktopModeRef = useRef<{ tabId: string; desktopSite: boolean } | null>(null);
   const lastBoundsRef = useRef<{ x: number; y: number; width: number; height: number } | null>(null);
   const previewScrollRef = useRef<{
     downAccum: number;
@@ -308,17 +310,32 @@ export const WebViewport: React.FC<WebViewportProps> = ({
     const targetUrl = latestUrlRef.current;
     if (useEmbeddedNativeWebView) {
       const bounds = measureViewportBounds();
-      void openNativeWebView({
-        tabId,
-        url: targetUrl,
-        isIncognito,
-        bounds,
-        visible: !overlayHidden,
-        shouldLoad,
-        forceReload,
-        userAgent: activeUaString,
-        referer: customReferer,
-      });
+      const previousDesktopMode = lastDesktopModeRef.current;
+      const desktopModeChanged =
+        !previousDesktopMode ||
+        previousDesktopMode.tabId !== tabId ||
+        previousDesktopMode.desktopSite !== desktopSite;
+      lastDesktopModeRef.current = { tabId, desktopSite };
+      void (async () => {
+        if (desktopModeChanged) {
+          await setNativeTabDesktopMode(
+            tabId,
+            desktopSite,
+            Boolean(previousDesktopMode && previousDesktopMode.tabId === tabId)
+          );
+        }
+        await openNativeWebView({
+          tabId,
+          url: targetUrl,
+          isIncognito,
+          bounds,
+          visible: !overlayHidden,
+          shouldLoad,
+          forceReload,
+          userAgent: activeUaString,
+          referer: customReferer,
+        });
+      })();
     } else if (shouldLoad && targetUrl) {
       // Fallback when running in Capacitor without the custom Java plugin: use @capacitor/browser
       void openInNativeBrowser(targetUrl, isIncognito ? '#221A3B' : '#1e2124');
