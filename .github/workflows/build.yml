@@ -157,25 +157,7 @@ jobs:
               if (!body.includes("android.intent.action.WEB_SEARCH")) {
                 body += webSearchIntentFilter;
               }
-
-              // Make Orvix appear in Android File Manager Open with chooser.
-              // Keep content:// and legacy file:// filters separate so local files
-              // with any resolved MIME type (PDF, images, audio, video, APK, etc.) match.
-              if (!body.includes("android:scheme=" + String.fromCharCode(34) + "content" + String.fromCharCode(34)) || !body.includes("android:mimeType=" + String.fromCharCode(34) + "*/*" + String.fromCharCode(34))) {
-                body += [
-                  "",
-                  "            <intent-filter>",
-                  "                <action android:name=\"android.intent.action.VIEW\" />",
-                  "                <category android:name=\"android.intent.category.DEFAULT\" />",
-                  "                <data android:scheme=\"content\" android:mimeType=\"*/*\" />",
-                  "            </intent-filter>",
-                  "            <intent-filter>",
-                  "                <action android:name=\"android.intent.action.VIEW\" />",
-                  "                <category android:name=\"android.intent.category.DEFAULT\" />",
-                  "                <data android:scheme=\"file\" android:mimeType=\"*/*\" />",
-                  "            </intent-filter>"
-                ].join("\n");
-              }
+              // Do not register content:// or file:// MIME handlers. Orvix should not appear in Android File Manager's Open with chooser.
 
               xml = xml.replace(activityRegex, `${openTag}${body}\n        ${closeTag}`);
             }
