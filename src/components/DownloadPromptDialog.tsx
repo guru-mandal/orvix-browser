@@ -7,7 +7,7 @@ interface DownloadPromptDialogProps {
   url: string;
   settings: BrowserSettings;
   onClose: () => void;
-  onStart: (filename: string, threads: number) => void;
+  onStart: (filename: string) => void;
   onOpenSettings: () => void;
 }
 
@@ -21,18 +21,17 @@ export const DownloadPromptDialog: React.FC<DownloadPromptDialogProps> = ({
 }) => {
   const [filename, setFilename] = useState(initialFilename);
   const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [threads, setThreads] = useState(Math.max(1, settings.downloadThreads || 8));
   const [invalid, setInvalid] = useState(false);
 
   const host = (() => {
     try { return new URL(url).host; } catch { return url; }
   })();
-  const savePath = settings.downloadLocation || '/storage/emulated/0/Download';
+  const savePath = 'Android Downloads';
 
   const submit = () => {
     const cleanName = filename.trim().replace(/[\\/:*?"<>|]+/g, '_');
     if (!cleanName) { setInvalid(true); return; }
-    onStart(cleanName, threads);
+    onStart(cleanName);
   };
 
   return (
@@ -77,12 +76,10 @@ export const DownloadPromptDialog: React.FC<DownloadPromptDialogProps> = ({
             <span className="text-xs text-teal-300">{advancedOpen ? 'Hide' : 'Show'}</span>
           </button>
           {advancedOpen && (
-            <div className="rounded-2xl bg-[#22272B] border border-white/[0.07] p-3.5">
-              <label htmlFor="orvix-download-threads" className="block text-xs text-[#9AA0A6] mb-2">Connections</label>
-              <select id="orvix-download-threads" value={threads} onChange={e => setThreads(Number(e.target.value))} className="w-full rounded-xl bg-[#30363B] border border-white/10 px-3 py-2.5 text-sm outline-none focus:border-teal-400">
-                {[1, 4, 8, 16].map(n => <option key={n} value={n}>{n} connections</option>)}
-              </select>
-              <p className="text-[11px] text-[#9AA0A6] mt-2">The selected connection count is saved for this download.</p>
+            <div className="rounded-2xl bg-[#22272B] border border-white/[0.07] p-3.5 space-y-2">
+              <p className="text-xs text-[#9AA0A6]">Downloads are saved to the Android Downloads folder.</p>
+              <p className="text-xs text-[#9AA0A6]">If a download is interrupted, Orvix can resume it when the server supports byte-range requests.</p>
+              {settings.downloadWifiOnly && <p className="text-xs text-teal-300">Wi-Fi only is enabled in your download settings.</p>}
             </div>
           )}
 
