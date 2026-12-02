@@ -1,6 +1,8 @@
 package com.mandal.orvix;
 
 import android.Manifest;
+import android.animation.ValueAnimator;
+import android.view.animation.LinearInterpolator;
 import android.annotation.SuppressLint;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
@@ -18,6 +20,8 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.LinearGradient;
+import android.graphics.Shader;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -759,6 +763,9 @@ public class OrvixWebViewPlugin extends Plugin {
 
     private FrameLayout hostContainer;
     private FrameLayout loadingOverlay;
+    private boolean loadingOverlayFading = false;
+    private final Map<String, Integer> tabLoadingProgress = new HashMap<>();
+    private final Map<String, Boolean> tabLoadingActive = new HashMap<>();
     private FrameLayout fullscreenContainer;
     private View customFullscreenView;
     private WebChromeClient.CustomViewCallback customFullscreenCallback;
@@ -1003,46 +1010,16 @@ public class OrvixWebViewPlugin extends Plugin {
         if (hostContainer == null || loadingOverlay != null) return;
 
         loadingOverlay = new FrameLayout(getContext());
-        loadingOverlay.setBackgroundColor(Color.parseColor("#0B1018"));
+        loadingOverlay.setBackgroundColor(Color.parseColor("#0F0F0F"));
         loadingOverlay.setClickable(true);
         loadingOverlay.setFocusable(true);
-
-        LinearLayout content = new LinearLayout(getContext());
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setGravity(Gravity.CENTER);
-        FrameLayout.LayoutParams contentLp = new FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT
+        loadingOverlay.addView(
+            new SkeletonShimmerView(getContext()),
+            new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
         );
-        loadingOverlay.addView(content, contentLp);
-
-        TextView brand = new TextView(getContext());
-        brand.setText("ORVIX");
-        brand.setTextColor(Color.WHITE);
-        brand.setTextSize(TypedValue.COMPLEX_UNIT_SP, 30);
-        brand.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
-        brand.setLetterSpacing(0.16f);
-        brand.setGravity(Gravity.CENTER);
-        content.addView(brand);
-
-        ProgressBar spinner = new ProgressBar(getContext());
-        LinearLayout.LayoutParams spinnerLp = new LinearLayout.LayoutParams(
-            dpToPx(38), dpToPx(38)
-        );
-        spinnerLp.topMargin = dpToPx(24);
-        content.addView(spinner, spinnerLp);
-
-        TextView message = new TextView(getContext());
-        message.setText("Loading page…");
-        message.setTextColor(Color.parseColor("#AAB4C3"));
-        message.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        message.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams messageLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        messageLp.topMargin = dpToPx(14);
-        content.addView(message, messageLp);
 
         FrameLayout.LayoutParams overlayLp = new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1050,6 +1027,7 @@ public class OrvixWebViewPlugin extends Plugin {
         );
         hostContainer.addView(loadingOverlay, overlayLp);
         loadingOverlay.setVisibility(View.GONE);
+        loadingOverlay.setAlpha(1f);
     }
 
     private int dpToPx(float dp) {
@@ -1057,18 +1035,127 @@ public class OrvixWebViewPlugin extends Plugin {
         return Math.round(dp * density);
     }
 
+    private boolean isSkeletonEligibleUrl(String url) {
+        if (url == null) return false;
+        String lower = url.trim().toLowerCase(Locale.ROOT);
+        return lower.startsWith("http://") || lower.startsWith("https://");
+    }
+
+    private void syncLoadingOverlayForActiveTabOnUiThread() {
+        if (activeTabId == null) return;
+        boolean shouldShow = Boolean.TRUE.equals(tabLoadingActive.get(activeTabId))
+            && tabLoadingProgress.getOrDefault(activeTabId, 0) < 65
+            && isContainerVisible;
+        if (shouldShow) showPageLoadingOnUiThread(activeTabId);
+        else hidePageLoadingOnUiThread(activeTabId);
+    }
+
     private void showPageLoadingOnUiThread(String tabId) {
         if (hostContainer == null || !isContainerVisible || tabId == null || !tabId.equals(activeTabId)) return;
+        if (!isSkeletonEligibleUrl(tabCurrentUrls.get(tabId))) return;
         ensureLoadingOverlayOnUiThread();
         if (loadingOverlay != null) {
+            loadingOverlay.animate().cancel();
+            loadingOverlayFading = false;
+            loadingOverlay.setAlpha(1f);
             loadingOverlay.setVisibility(View.VISIBLE);
             loadingOverlay.bringToFront();
         }
     }
 
     private void hidePageLoadingOnUiThread(String tabId) {
-        if (loadingOverlay != null && tabId != null && tabId.equals(activeTabId)) {
-            loadingOverlay.setVisibility(View.GONE);
+        if (loadingOverlay == null || tabId == null || !tabId.equals(activeTabId) || loadingOverlayFading) return;
+        if (loadingOverlay.getVisibility() != View.VISIBLE) return;
+        loadingOverlayFading = true;
+        loadingOverlay.animate().cancel();
+        loadingOverlay.animate()
+            .alpha(0f)
+            .setDuration(150L)
+            .withEndAction(() -> {
+                loadingOverlayFading = false;
+                if (loadingOverlay != null) {
+                    loadingOverlay.setVisibility(View.GONE);
+                    loadingOverlay.setAlpha(1f);
+                }
+            })
+            .start();
+    }
+
+    private final class SkeletonShimmerView extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final ValueAnimator shimmerAnimator;
+        private float shimmerOffset = -320f;
+
+        SkeletonShimmerView(Context context) {
+            super(context);
+            setBackgroundColor(Color.parseColor("#0F0F0F"));
+            shimmerAnimator = ValueAnimator.ofFloat(-320f, 1400f);
+            shimmerAnimator.setDuration(1400L);
+            shimmerAnimator.setInterpolator(new LinearInterpolator());
+            shimmerAnimator.setRepeatCount(ValueAnimator.INFINITE);
+            shimmerAnimator.addUpdateListener(animation -> {
+                shimmerOffset = (Float) animation.getAnimatedValue();
+                invalidate();
+            });
+            shimmerAnimator.start();
+        }
+
+        private void drawSkeletonBlock(Canvas canvas, float left, float top, float right, float bottom, float radius, int color, float viewHeight) {
+            RectF rect = new RectF(left, top, right, bottom);
+            paint.setShader(null);
+            paint.setColor(color);
+            canvas.drawRoundRect(rect, radius, radius, paint);
+            LinearGradient shimmer = new LinearGradient(
+                shimmerOffset,
+                0f,
+                shimmerOffset + dpToPx(250),
+                viewHeight,
+                new int[] { Color.TRANSPARENT, Color.argb(15, 255, 255, 255), Color.TRANSPARENT },
+                new float[] { 0f, 0.5f, 1f },
+                Shader.TileMode.CLAMP
+            );
+            paint.setShader(shimmer);
+            canvas.drawRoundRect(rect, radius, radius, paint);
+            paint.setShader(null);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float density = getResources().getDisplayMetrics().density;
+            float width = getWidth();
+            float height = getHeight();
+            float margin = 16f * density;
+            float gap = 8f * density;
+            float chipY = 18f * density;
+            float chipH = 30f * density;
+            float x = margin;
+            float[] chipWidths = { 62f, 82f, 70f, 88f };
+            for (float chipWidthDp : chipWidths) {
+                float chipW = chipWidthDp * density;
+                if (x + chipW > width - margin) break;
+                drawSkeletonBlock(canvas, x, chipY, x + chipW, chipY + chipH, chipH / 2f, Color.parseColor("#222222"), height);
+                x += chipW + gap;
+            }
+
+            float cardWidth = Math.max(0f, width - margin * 2f);
+            float cardY = chipY + chipH + 22f * density;
+            float thumbH = 180f * density;
+            float lineH1 = 10f * density;
+            float lineH2 = 8f * density;
+            for (int card = 0; card < 4 && cardY < height; card++) {
+                drawSkeletonBlock(canvas, margin, cardY, margin + cardWidth, cardY + thumbH, 12f * density, Color.parseColor("#1A1A1A"), height);
+                float textY = cardY + thumbH + 12f * density;
+                drawSkeletonBlock(canvas, margin, textY, margin + cardWidth * 0.68f, textY + lineH1, 5f * density, Color.parseColor("#222222"), height);
+                drawSkeletonBlock(canvas, margin, textY + 16f * density, margin + cardWidth * 0.42f, textY + 16f * density + lineH2, 4f * density, Color.parseColor("#222222"), height);
+                cardY = textY + 16f * density + lineH2 + 24f * density;
+            }
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            shimmerAnimator.cancel();
+            super.onDetachedFromWindow();
         }
     }
 
@@ -1396,6 +1483,8 @@ public class OrvixWebViewPlugin extends Plugin {
                 if (url == null || url.isEmpty() || "about:blank".equalsIgnoreCase(url)) {
                     return;
                 }
+                tabLoadingProgress.put(tabId, 0);
+                tabLoadingActive.put(tabId, isSkeletonEligibleUrl(url));
                 injectViewportMeta(view, Boolean.TRUE.equals(tabDesktopModes.get(tabId)));
                 resetTabScrollHideState(tabId, true);
                 tabNavigationSeq.put(tabId, tabNavigationSeq.getOrDefault(tabId, 0) + 1);
@@ -1423,7 +1512,11 @@ public class OrvixWebViewPlugin extends Plugin {
                 payload.put("url", url);
                 payload.put("canGoBack", view.canGoBack());
                 payload.put("canGoForward", view.canGoForward());
-                showPageLoadingOnUiThread(tabId);
+                if (Boolean.TRUE.equals(tabLoadingActive.get(tabId))) {
+                    showPageLoadingOnUiThread(tabId);
+                } else if (tabId.equals(activeTabId)) {
+                    hidePageLoadingOnUiThread(tabId);
+                }
                 notifyListeners("pageStarted", payload);
             }
 
@@ -1447,6 +1540,8 @@ public class OrvixWebViewPlugin extends Plugin {
             public void onReceivedError(WebView view, WebResourceRequest request, android.webkit.WebResourceError error) {
                 super.onReceivedError(view, request, error);
                 if (request != null && request.isForMainFrame()) {
+                    tabLoadingActive.put(tabId, false);
+                    tabLoadingProgress.put(tabId, 100);
                     hidePageLoadingOnUiThread(tabId);
                 }
             }
@@ -1457,6 +1552,8 @@ public class OrvixWebViewPlugin extends Plugin {
                 if (url == null || url.isEmpty() || "about:blank".equalsIgnoreCase(url)) {
                     return;
                 }
+                tabLoadingActive.put(tabId, false);
+                tabLoadingProgress.put(tabId, 100);
                 injectViewportMeta(view, Boolean.TRUE.equals(tabDesktopModes.get(tabId)));
                 injectResponsiveTableOptimization(view);
                 recordTabUrl(tabId, url);
@@ -1474,6 +1571,23 @@ public class OrvixWebViewPlugin extends Plugin {
         });
 
         webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onProgressChanged(WebView view, int newProgress) {
+                super.onProgressChanged(view, newProgress);
+                tabLoadingProgress.put(tabId, Math.max(0, Math.min(100, newProgress)));
+                if (newProgress >= 65) {
+                    boolean wasLoading = Boolean.TRUE.equals(tabLoadingActive.get(tabId));
+                    tabLoadingActive.put(tabId, false);
+                    if (wasLoading) hidePageLoadingOnUiThread(tabId);
+                } else if (Boolean.TRUE.equals(tabLoadingActive.get(tabId)) && tabId.equals(activeTabId)) {
+                    showPageLoadingOnUiThread(tabId);
+                }
+                JSObject progressPayload = new JSObject();
+                progressPayload.put("tabId", tabId);
+                progressPayload.put("progress", newProgress);
+                notifyListeners("pageProgress", progressPayload);
+            }
+
             @Override
             public boolean onCreateWindow(
                 final WebView view,
@@ -4630,6 +4744,7 @@ public class OrvixWebViewPlugin extends Plugin {
         }
         activeTabId = tabId;
         resetTabScrollHideState(tabId, false);
+        syncLoadingOverlayForActiveTabOnUiThread();
         updateVideoFabVisibilityOnUiThread();
     }
 
