@@ -106,6 +106,7 @@ public class OrvixDownloadService extends Service {
         volatile String etag;
         volatile String lastModified;
         volatile String status; // active | paused | completed | canceled | failed
+        volatile String errorMessage;
         volatile File tempFile;
         volatile Uri savedUri;
         final AtomicBoolean pauseRequested = new AtomicBoolean(false);
@@ -179,7 +180,7 @@ public class OrvixDownloadService extends Service {
         } else if (ACTION_RESUME.equals(action) && id != null) {
             handleResumeDownload(id);
         } else if (ACTION_CANCEL.equals(action) && id != null) {
-            handleCancelDownload(id);
+            handleCancelDownload(id, intent.getIntExtra(EXTRA_NOTIFICATION_ID, -1));
         } else if (ACTION_NOTIFY_COMPLETED.equals(action)) {
             String filename = intent.getStringExtra(EXTRA_FILENAME);
             String mimeType = intent.getStringExtra(EXTRA_MIME_TYPE);
@@ -300,6 +301,7 @@ public class OrvixDownloadService extends Service {
         if ("completed".equals(task.status)) return;
         task.pauseRequested.set(false);
         task.cancelRequested.set(false);
+        task.errorMessage = null;
         task.status = "active";
         Notification resumedNotif = buildOngoingNotification(task);
         promoteToForeground(task.notificationId, resumedNotif);
@@ -307,9 +309,14 @@ public class OrvixDownloadService extends Service {
         startTaskExecution(task);
     }
 
-    private void handleCancelDownload(String id) {
+    private void handleCancelDownload(String id, int fallbackNotificationId) {
         DownloadTask task = tasks.get(id);
         if (task == null) {
+            // Also clear stale notifications created by older app versions whose
+            // PendingIntent did not carry enough data to reconstruct the task.
+            if (fallbackNotificationId > 0 && notificationManager != null) {
+                notificationManager.cancel(fallbackNotificationId);
+            }
             stopIfIdle();
             return;
         }
@@ -537,6 +544,7 @@ public class OrvixDownloadService extends Service {
             if (!task.cancelRequested.get() && !task.pauseRequested.get()) {
                 task.speedBps = 0L;
                 task.status = "failed";
+                task.errorMessage = e.getMessage();
                 demoteForegroundIfMatches(task.notificationId);
                 notifySafely(task.notificationId, buildFailedNotification(task));
                 emitTaskState(task);
@@ -756,6 +764,14 @@ public class OrvixDownloadService extends Service {
             fos = null;
 
             if (task.cancelRequested.get()) {
+                return;
+            }
+            if (task.pauseRequested.get()) {
+                task.speedBps = 0L;
+                task.status = "paused";
+                fos.flush();
+                notifySafely(task.notificationId, buildOngoingNotification(task));
+                emitTaskState(task);
                 return;
             }
 
@@ -1220,7 +1236,11 @@ public class OrvixDownloadService extends Service {
         return new NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(getNotificationSmallIcon())
             .setContentTitle(task.filename)
-            .setContentText("Download paused/failed • Orvix Download Manager")
+            .setContentText(
+                task.errorMessage != null && !task.errorMessage.trim().isEmpty()
+                    ? task.errorMessage.substring(0, Math.min(180, task.errorMessage.length()))
+                    : "Download paused/failed • Orvix Download Manager"
+            )
             .setSubText("Orvix Download Manager")
             .setContentIntent(openDownloadsIntent)
             .setOngoing(false)
