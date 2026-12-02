@@ -526,8 +526,20 @@ export const DownloadsPage: React.FC<DownloadsPageProps> = ({
                             >
                               <div className="flex items-center gap-3.5">
                                 {/* Left: Rounded Square File-Type Icon */}
-                                <div className="w-10 h-10 rounded-xl bg-slate-200/80 dark:bg-[#22262A] border border-slate-300/60 dark:border-white/[0.07] flex items-center justify-center shrink-0">
-                                  {renderFileTypeIcon(item)}
+                                <div className="w-12 h-12 rounded-xl bg-slate-200/80 dark:bg-[#22262A] border border-slate-300/60 dark:border-white/[0.07] flex items-center justify-center shrink-0 overflow-hidden">
+                                  {item.category === 'images' || /^(jpe?g|png|webp|gif|bmp|avif|heic|svg)$/i.test(item.extension) ? (
+                                    <img
+                                      src={item.localUri || item.url}
+                                      alt={item.filename}
+                                      loading="lazy"
+                                      className="w-full h-full object-cover cursor-pointer"
+                                      onError={(event) => {
+                                        const image = event.currentTarget;
+                                        if (item.localUri && image.src === item.localUri) image.src = item.url;
+                                        else image.style.display = 'none';
+                                      }}
+                                    />
+                                  ) : renderFileTypeIcon(item)}
                                 </div>
 
                                 {/* Center: White File Name + Muted Size • Domain */}
