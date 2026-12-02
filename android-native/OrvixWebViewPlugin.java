@@ -153,7 +153,7 @@ public class OrvixWebViewPlugin extends Plugin {
         "if(window.__ORVIX_DL_BRIDGE__)return;window.__ORVIX_DL_BRIDGE__=true;" +
         "document.addEventListener('click',function(e){" +
         "var a=e.target&&e.target.closest?e.target.closest('a[href]'):null;if(!a)return;" +
-        "var href=a.getAttribute('href')||a.href||'';var lower=href.toLowerCase();" +
+        "var href=a.href||a.getAttribute('href')||'';var lower=href.toLowerCase();" +
         "var path=lower.split('?')[0].split('#')[0];" +
         "var ext=['.apk','.zip','.rar','.7z','.pdf','.mp3','.m4a','.aac','.wav','.mp4','.m4v','.mov','.mkv','.webm','.avi','.jpg','.jpeg','.png','.gif','.webp','.doc','.docx','.xls','.xlsx','.ppt','.pptx'];" +
         "var directFile=ext.some(function(x){return path.endsWith(x);});" +
