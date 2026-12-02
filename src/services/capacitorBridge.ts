@@ -484,6 +484,10 @@ export interface NativeWebViewEventHandlers {
     filename?: string;
     contentLength?: number;
     nativeHandled?: boolean;
+    referer?: string;
+    mimetype?: string;
+    userAgent?: string;
+    cookies?: string;
   }) => void;
   onDownloadProgress?: (evt: {
     id: string;
@@ -626,6 +630,10 @@ export function registerNativeWebViewEvents(
             tabId: evt.tabId || '',
             url: evt.url,
             filename: evt.filename || undefined,
+            referer: evt.referer || undefined,
+            mimetype: evt.mimetype || undefined,
+            userAgent: evt.userAgent || undefined,
+            cookies: evt.cookies || undefined,
             contentLength:
               typeof evt.contentLength === 'number' && evt.contentLength > 0
                 ? evt.contentLength
