@@ -2730,6 +2730,9 @@ public class OrvixWebViewPlugin extends Plugin {
         String lowerMime = mimeType != null ? mimeType.toLowerCase(Locale.ROOT) : "";
         String upperFmt = rawFormat != null ? rawFormat.trim().toUpperCase(Locale.ROOT) : "";
 
+        if ("DASH".equals(upperFmt) || pathOnly.endsWith(".mpd") || lowerMime.contains("dash+xml")) {
+            return "DASH";
+        }
         if (
             "M3U8".equals(upperFmt) ||
             "HLS/M3U8".equals(upperFmt) ||
