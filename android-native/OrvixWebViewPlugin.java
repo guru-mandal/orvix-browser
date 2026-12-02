@@ -2019,6 +2019,31 @@ public class OrvixWebViewPlugin extends Plugin {
                 writeBase64PayloadToDownloads(tabId, base64OrDataUrl, suggestedFilename, mimeType)
             );
         }
+
+        @JavascriptInterface
+        public void requestDownload(final String url, final String suggestedFilename, final String mimeType) {
+            if (url == null || url.trim().isEmpty()) return;
+            final String requestedUrl = url.trim();
+            getActivity().runOnUiThread(() -> {
+                WebView page = tabWebViews.get(tabId);
+                String referer = page != null ? page.getUrl() : tabCurrentUrls.get(tabId);
+                String ua = page != null ? page.getSettings().getUserAgentString() : activeUserAgent;
+                String cookies = requestedUrl.startsWith("http://") || requestedUrl.startsWith("https://")
+                    ? CookieManager.getInstance().getCookie(requestedUrl) : "";
+                JSObject event = new JSObject();
+                event.put("id", "dl-" + System.currentTimeMillis() + "-" + Math.abs(requestedUrl.hashCode() % 10000));
+                event.put("tabId", tabId);
+                event.put("url", requestedUrl);
+                event.put("filename", suggestedFilename != null ? suggestedFilename.trim() : "");
+                event.put("mimetype", mimeType != null ? mimeType.trim() : "");
+                event.put("contentLength", 0);
+                event.put("nativeHandled", false);
+                event.put("referer", referer != null ? referer : "");
+                event.put("userAgent", ua != null ? ua : DEFAULT_MOBILE_UA);
+                event.put("cookies", cookies != null ? cookies : "");
+                notifyListeners("downloadRequested", event);
+            });
+        }
     }
 
     /**
