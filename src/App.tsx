@@ -210,6 +210,8 @@ export default function App() {
   tabsRef.current = tabs;
 
   const activeTabIdRef = useRef<string>(activeTabId);
+  // Prevent late native progress events from resurrecting deleted downloads.
+  const deletedDownloadIdsRef = useRef<Set<string>>(new Set());
   activeTabIdRef.current = activeTabId;
 
   const dismissedClipboardUrlRef = useRef<string | null>(null);
@@ -747,6 +749,7 @@ export default function App() {
       const id =
         options?.id?.trim() ||
         `dl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      deletedDownloadIdsRef.current.delete(id);
       const threads = Math.max(1, settings.downloadThreads || 8);
       const entry: DownloadItem = {
         id,
@@ -925,7 +928,7 @@ export default function App() {
         progress,
         localUri,
       }) => {
-        if (!id) return;
+        if (!id || deletedDownloadIdsRef.current.has(id)) return;
         setDownloads((prev) => {
           const exists = prev.some((d) => d.id === id);
           if (exists) {
@@ -1151,6 +1154,23 @@ export default function App() {
   const handleResumeDownload = useCallback(
     (id: string) => {
       const target = downloads.find((d) => d.id === id);
+      if (!target) return;
+
+      if (
+        target.status === 'scheduled' ||
+        target.status === 'canceled' ||
+        target.status === 'failed'
+      ) {
+        // Use a fresh task ID: the previous worker may still be closing/deleting
+        // its partial file after cancellation.
+        setDownloads((prev) => prev.filter((d) => d.id !== id));
+        startFileDownload(target.url, false, {
+          filename: target.filename,
+          mimeType: target.mimeType,
+        });
+        return;
+      }
+
       setDownloads((prev) =>
         prev.map((d) =>
           d.id === id
@@ -1162,19 +1182,9 @@ export default function App() {
             : d
         )
       );
-      if (target) {
-        if (
-          target.status === 'scheduled' ||
-          target.status === 'canceled' ||
-          target.status === 'failed'
-        ) {
-          void triggerFileDownload(target.url, target.filename, undefined, id);
-        } else {
-          void resumeNativeDownload(id);
-        }
-      }
+      void resumeNativeDownload(id);
     },
-    [downloads]
+    [downloads, startFileDownload]
   );
 
   const handleCancelDownload = useCallback(
@@ -1189,6 +1199,13 @@ export default function App() {
     },
     [showToast]
   );
+
+  const handleDeleteDownload = useCallback((id: string) => {
+    deletedDownloadIdsRef.current.add(id);
+    void cancelNativeDownload(id);
+    setDownloads((prev) => prev.filter((item) => item.id !== id));
+    showToast('Download removed from manager');
+  }, [showToast]);
 
   const handleAddBlockedDomain = useCallback(
     (domain: string) => {
@@ -3081,9 +3098,7 @@ export default function App() {
             onCopyLink={(linkUrl) =>
               handleCopyText(linkUrl, 'Download link copied')
             }
-            onDeleteDownload={(id) =>
-              setDownloads((prev) => prev.filter((d) => d.id !== id))
-            }
+            onDeleteDownload={handleDeleteDownload}
             onClearDownloads={() => {
               setDownloads([]);
               showToast('Downloads cleared');
