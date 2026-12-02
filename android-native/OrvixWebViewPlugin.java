@@ -1026,9 +1026,9 @@ public class OrvixWebViewPlugin extends Plugin {
         if (view == null) return;
         String currentUrl = view.getUrl();
         if (!isSkeletonEligibleUrl(currentUrl)) return;
-        if (Boolean.TRUE.equals(tabShimmerInjected.get(activeTabIdFor(view)))) return;
         String tabId = activeTabIdFor(view);
-        if (tabId != null) tabShimmerInjected.put(tabId, true);
+        if (tabId == null || Boolean.TRUE.equals(tabShimmerInjected.get(tabId))) return;
+        tabShimmerInjected.put(tabId, true);
         view.evaluateJavascript(DYNAMIC_LAYOUT_SHIMMER_JS, null);
     }
 
