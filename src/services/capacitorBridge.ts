@@ -229,6 +229,7 @@ interface CapacitorWindow extends Window {
           mimeType?: string;
         }) => Promise<{ dataUrl?: string; mimeType?: string; size?: number; filename?: string }>;
         installApkFromBase64?: (options: { base64: string; filename: string }) => Promise<{ opened?: boolean }>;
+        openSelectedFileFromBase64?: (options: { base64: string; filename: string; mimeType: string }) => Promise<{ opened?: boolean }>;
         findInPage: (options: { query: string }) => Promise<void>;
         savePageOffline: (options: {
           url: string;
@@ -1262,6 +1263,19 @@ export async function openNativeDownloadedFile(options: {
     }
   }
   return false;
+}
+
+export async function openNativeFileFromDataUrl(dataUrl: string, filename: string, mimeType: string): Promise<boolean> {
+  const win = window as CapacitorWindow;
+  const plugin = win.Capacitor?.Plugins?.OrvixWebView;
+  if (!plugin?.openSelectedFileFromBase64) return false;
+  const base64 = dataUrl.includes(',') ? dataUrl.slice(dataUrl.indexOf(',') + 1) : dataUrl;
+  try {
+    const result = await plugin.openSelectedFileFromBase64({ base64, filename, mimeType: mimeType || 'application/octet-stream' });
+    return Boolean(result?.opened);
+  } catch {
+    return false;
+  }
 }
 
 export async function installNativeApkFromDataUrl(dataUrl: string, filename: string): Promise<boolean> {
