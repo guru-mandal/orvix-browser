@@ -2764,7 +2764,7 @@ export default function App() {
         }`}
       >
         {/* Row 1: Pitch-Black Chrome/Kiwi Top Tab Strip */}
-        <TabStrip
+        {tabs.length > 0 && <TabStrip
           tabs={tabs}
           activeTabId={activeTab?.id ?? ''}
           isIncognito={effectiveIncognito}
