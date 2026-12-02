@@ -69,6 +69,7 @@ export type DetectedMediaFormat =
   | 'MP3'
   | 'AAC'
   | 'M3U8'
+  | 'DASH'
   | 'WEBM'
   | 'OGG'
   | 'MKV'
