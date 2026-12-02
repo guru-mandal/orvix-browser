@@ -55,6 +55,7 @@ function isHlsMediaItem(item: DetectedMediaItem): boolean {
 
 interface DetectedMediaDialogProps {
   items: DetectedMediaItem[];
+  topOffsetPx?: number;
   onClose: () => void;
   onDownloadItem: (item: DetectedMediaItem) => void;
   onDownloadMultiple: (items: DetectedMediaItem[]) => void;
@@ -81,6 +82,7 @@ function formatMediaSize(bytes?: number, format?: string): string {
 
 export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
   items,
+  topOffsetPx = 92,
   onClose,
   onDownloadItem,
   onDownloadMultiple,
@@ -580,7 +582,7 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
   };
 
   return (
-    <div className="fixed inset-x-0 top-[86px] bottom-0 z-50 flex items-center justify-center p-3">
+    <div className="fixed inset-x-0 bottom-0 z-50 flex items-center justify-center p-3" style={{ top: topOffsetPx }}>
       {/* Backdrop */}
       <motion.div
         initial={{ opacity: 0 }}
@@ -1038,7 +1040,7 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
       {/* In-App Dark Mini Audio / Video Preview Player Modal */}
       <AnimatePresence>
         {previewItem && (
-          <div className="fixed inset-x-0 top-[86px] bottom-0 z-[60] flex items-center justify-center p-4">
+          <div className="fixed inset-x-0 bottom-0 z-[60] flex items-center justify-center p-4" style={{ top: topOffsetPx }}>
             <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
@@ -1373,7 +1375,7 @@ export const DetectedMediaDialog: React.FC<DetectedMediaDialogProps> = ({
       {/* Show Full Download Link Popup */}
       <AnimatePresence>
         {showLinkItem && (
-          <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
+          <div className="fixed inset-x-0 bottom-0 z-[60] flex items-center justify-center p-4" style={{ top: topOffsetPx }}>
             <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
