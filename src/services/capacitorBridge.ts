@@ -127,6 +127,13 @@ interface CapacitorWindow extends Window {
           mimeType?: string;
           format?: string;
         }) => Promise<{ proxyUrl?: string }>;
+        mergeDashToMp4?: (options: {
+          url: string;
+          filename: string;
+          referer?: string;
+          userAgent?: string;
+          cookies?: string;
+        }) => Promise<{ success?: boolean; filename?: string; uri?: string; sizeBytes?: number }>;
         releasePreviewProxyUrl?: (options: {
           proxyUrl: string;
         }) => Promise<void>;
@@ -1468,6 +1475,9 @@ export async function removeNativeDetectedMedia(
 export async function mergeNativeDashToMp4(options: {
   url: string;
   filename: string;
+  referer?: string;
+  userAgent?: string;
+  cookies?: string;
 }): Promise<{ success: boolean; filename?: string; uri?: string; sizeBytes?: number; error?: string } | null> {
   const win = window as CapacitorWindow;
   const plugin = win.Capacitor?.Plugins?.OrvixWebView;
