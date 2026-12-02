@@ -174,6 +174,41 @@ public class OrvixWebViewPlugin extends Plugin {
         "if(window.MutationObserver&&document.documentElement){var mo=new MutationObserver(schedule);mo.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['class']});}" +
         "clean();setInterval(clean,500);})();";
 
+    /**
+     * YouTube player-data filter, installed at document-start where WebView supports it.
+     * MeeTube is a native InnerTube client, so its ad-free playback pipeline cannot be copied
+     * into a browser WebView. This adapts the compatible part: remove known ad-only fields
+     * from /youtubei/v1/player JSON before YouTube's page code consumes the response.
+     * Never touches googlevideo media URLs, manifests, signatures, or track metadata.
+     */
+    private static final String YOUTUBE_PLAYER_FILTER_DOCUMENT_START_JS =
+        "(function(){"
+        + "if(window.__ORVIX_YT_PLAYER_FILTER__)return;"
+        + "var h=(location.hostname||'').toLowerCase();if(h!=='youtube.com'&&!h.endsWith('.youtube.com'))return;"
+        + "window.__ORVIX_YT_PLAYER_FILTER__=true;"
+        + "var keys={adPlacements:1,playerAds:1,adSlots:1,adBreakHeartbeatParams:1};"
+        + "function strip(v,depth){if(!v||typeof v!=='object'||depth>40)return v;"
+        + "if(Array.isArray(v)){for(var i=0;i<v.length;i++)strip(v[i],depth+1);return v;}"
+        + "Object.keys(v).forEach(function(k){if(keys[k]){try{delete v[k];}catch(e){v[k]=undefined;}}else strip(v[k],depth+1);});return v;}"
+        + "function cleanText(t){try{return JSON.stringify(strip(JSON.parse(t),0));}catch(e){return t;}}"
+        + "function isPlayer(u){return /\\/youtubei\\/v1\\/player(?:[?/#]|$)/i.test(String(u||''));}"
+        + "if(window.fetch){var nativeFetch=window.fetch;window.fetch=function(input,init){var u=typeof input==='string'?input:(input&&input.url)||'';"
+        + "return nativeFetch.apply(this,arguments).then(function(res){if(!isPlayer(u))return res;"
+        + "var ct='';try{ct=res.headers.get('content-type')||'';}catch(e){}if(ct.indexOf('json')<0)return res;"
+        + "return res.clone().text().then(function(body){var cleaned=cleanText(body);if(cleaned===body)return res;"
+        + "var headers=new Headers(res.headers);return new Response(cleaned,{status:res.status,statusText:res.statusText,headers:headers});}).catch(function(){return res;});});};}"
+        + "if(window.XMLHttpRequest){var xo=XMLHttpRequest.prototype.open,xs=XMLHttpRequest.prototype.send;"
+        + "XMLHttpRequest.prototype.open=function(m,u){this.__orvixPlayerUrl=String(u||'');return xo.apply(this,arguments);};"
+        + "XMLHttpRequest.prototype.send=function(){var x=this;if(isPlayer(x.__orvixPlayerUrl)){x.addEventListener('load',function(){try{"
+        + "if(x.responseType===''||x.responseType==='text'){var raw=x.responseText,cleaned=cleanText(raw);if(cleaned!==raw)Object.defineProperty(x,'responseText',{configurable:true,get:function(){return cleaned;}});}"
+        + "else if(x.responseType==='json'){var obj=x.response,changed=strip(obj,0);Object.defineProperty(x,'response',{configurable:true,get:function(){return changed;}});}"
+        + "}catch(e){}},{once:true});}return xs.apply(this,arguments);};}"
+        + "function patchInitial(){try{if(window.ytInitialPlayerResponse)strip(window.ytInitialPlayerResponse,0);"
+        + "if(window.ytplayer&&window.ytplayer.config&&window.ytplayer.config.args&&window.ytplayer.config.args.player_response){"
+        + "var p=window.ytplayer.config.args.player_response;if(typeof p==='string')window.ytplayer.config.args.player_response=cleanText(p);else strip(p,0);}}catch(e){}}"
+        + "patchInitial();if(window.MutationObserver&&document.documentElement){var mo=new MutationObserver(patchInitial);mo.observe(document.documentElement,{childList:true,subtree:true});}"
+        + "})();";
+
     private static final byte[] EMPTY_GIF_BYTES = new byte[] {
         71, 73, 70, 56, 57, 97, 1, 0, 1, 0, (byte) 128, 0, 0, 0, 0, 0,
         (byte) 255, (byte) 255, (byte) 255, 33, (byte) 249, 4, 1, 0, 0, 0, 0,
@@ -4086,6 +4121,13 @@ public class OrvixWebViewPlugin extends Plugin {
                     IMAGE_DRAG_HELPER_JS,
                     Collections.singleton("*")
                 );
+                // Install the YouTube player-data filter before page scripts can consume player JSON.
+                addDocStart.invoke(
+                    null,
+                    webView,
+                    YOUTUBE_PLAYER_FILTER_DOCUMENT_START_JS,
+                    Collections.singleton("*")
+                );
             }
         } catch (Throwable ignored) {
             // Fallback: onPageStarted & injectActiveScripts also evaluate both helpers
@@ -4249,6 +4291,7 @@ public class OrvixWebViewPlugin extends Plugin {
 
         String activeUrl = tabCurrentUrls.get(tabId);
         if (adBlockEnabled && activeUrl != null && isYouTubeHost(Uri.parse(activeUrl).getHost())) {
+            view.evaluateJavascript(YOUTUBE_PLAYER_FILTER_DOCUMENT_START_JS, null);
             view.evaluateJavascript(YOUTUBE_AD_CLEANER_JS, null);
         }
 
