@@ -1,10 +1,12 @@
 {
   "appId": "com.mandal.orvix",
-  "appName": "Orvix",
+  "appName": "Orvix V1.05.05",
   "webDir": "dist",
   "server": {
     "androidScheme": "https",
-    "allowNavigation": ["*"]
+    "allowNavigation": [
+      "*"
+    ]
   },
   "android": {
     "allowMixedContent": true
