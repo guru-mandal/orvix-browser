@@ -387,6 +387,7 @@ public class OrvixWebViewPlugin extends Plugin {
         "(function(){" +
         "if(window.__ORVIX_VIDEO_SNIFFER__)return;window.__ORVIX_VIDEO_SNIFFER__=true;" +
         "var seen=new Map();" +
+        "var recentManifests=[];" +
         "var lastPushedTitle='';" +
         "var mediaRe=/\\.(mp4|m4a|mp3|aac|m3u8|mpd|webm|ogg|opus|m4v|mov|mkv|flac|wav)(\\?|#|$)/i;" +
         "var ytRe=/googlevideo\\.com\\/videoplayback/i;" +
@@ -462,6 +463,7 @@ public class OrvixWebViewPlugin extends Plugin {
         "try{u=new URL(u,location.href).href;}catch(e){}" +
         "if(!/^https?:\\/\\//i.test(u))return;" +
         "if(skipRe.test(u))return;" +
+        "if(/\\.mpd(?:[?#]|$)|\\.m3u8(?:[?#]|$)|format=m3u8/i.test(u)){recentManifests=recentManifests.filter(function(x){return Date.now()-x.at<15000;});if(!recentManifests.some(function(x){return x.url===u;}))recentManifests.push({url:u,at:Date.now()});}" +
         "var isYt=ytRe.test(u);" +
         "if(!isYt&&!mediaRe.test(u)&&!isMediaMime(mime))return;" +
         "var bestTitle=getBestMediaTitle(el);" +
@@ -511,6 +513,7 @@ public class OrvixWebViewPlugin extends Plugin {
         "}catch(e){}" +
         "}" +
         "try{" +
+        "if(window.URL&&typeof window.URL.createObjectURL==='function'&&!window.__ORVIX_MSE_URL_HOOK__){window.__ORVIX_MSE_URL_HOOK__=true;var originalCreateObjectURL=window.URL.createObjectURL;window.URL.createObjectURL=function(obj){var blobUrl=originalCreateObjectURL.apply(this,arguments);try{if(typeof MediaSource!=='undefined'&&obj instanceof MediaSource){recentManifests=recentManifests.filter(function(x){return Date.now()-x.at<15000;});var unique=Array.from(new Set(recentManifests.map(function(x){return x.url;})));if(unique.length===1&&window.OrvixMediaBridge&&window.OrvixMediaBridge.onBlobMediaDetected){var isDash=/\\.mpd(?:[?#]|$)/i.test(unique[0]);window.OrvixMediaBridge.onBlobMediaDetected(blobUrl,unique[0],isDash?'DASH':'M3U8',getBestMediaTitle(null)||'',isDash?'application/dash+xml':'application/vnd.apple.mpegurl');}}}catch(e){}return blobUrl;};}" +
         "var OrigAudio=window.Audio;" +
         "if(typeof OrigAudio==='function'){" +
         "window.Audio=function(src){" +
@@ -2055,7 +2058,31 @@ public class OrvixWebViewPlugin extends Plugin {
                 false
             );
         }
-    }
+
+        @JavascriptInterface
+        public void onBlobMediaDetected(
+            final String blobUrl,
+            final String recoveredManifestUrl,
+            final String format,
+            final String title,
+            final String mimeType
+        ) {
+            if (!streamSnifferEnabled || blobUrl == null || !blobUrl.startsWith("blob:")) return;
+            if (recoveredManifestUrl == null ||
+                !(recoveredManifestUrl.startsWith("http://") || recoveredManifestUrl.startsWith("https://"))) return;
+            // Blob MediaSource URLs are in-memory handles, not downloadable URLs. Register
+            // only a uniquely associated HTTP manifest as the recoverable source.
+            inspectAndRegisterMediaStream(
+                tabId,
+                recoveredManifestUrl,
+                format,
+                "",
+                title,
+                mimeType,
+                null,
+                false
+            );
+        }    }
 
     /**
      * JavaScript interface exposed as `window.OrvixScrollBridge` inside every WebView tab
@@ -2868,6 +2895,7 @@ public class OrvixWebViewPlugin extends Plugin {
     }
 
     private static String resolveTrueMediaExtension(String url, String formatBadge, String mimeType) {
+        if ("DASH".equals(formatBadge)) return "mpd";
         if ("M3U8".equals(formatBadge)) return "m3u8";
         if ("M4A".equals(formatBadge)) return "m4a";
         if ("MP3".equals(formatBadge)) return "mp3";
