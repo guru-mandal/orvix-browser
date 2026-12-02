@@ -188,7 +188,11 @@ export const WebViewport: React.FC<WebViewportProps> = ({
   const isClosingTabGesture = !canGoBack && canCloseOnBack;
 
   const activeUaInfo = USER_AGENT_PROFILES[userAgent];
-  const activeUaString = getActiveUserAgentString(userAgent, customUserAgent);
+  // Desktop mode must override the profile passed from general browser settings.
+  // The native WebView only receives this User-Agent when it is created/reloaded.
+  const activeUaString = desktopSite
+    ? getActiveUserAgentString('desktop-windows', '')
+    : getActiveUserAgentString(userAgent, customUserAgent);
 
   const handlePreviewScrollMetrics = useCallback(
     (scrollY: number, maxScrollY: number, deltaY: number) => {
