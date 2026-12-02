@@ -43,8 +43,13 @@ import android.webkit.CookieManager;
 import java.io.FileInputStream;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
+import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.UnstableApi;
+import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.transformer.Composition;
+import androidx.media3.transformer.DefaultDecoderFactory;
+import androidx.media3.transformer.ExoPlayerAssetLoader;
 import androidx.media3.transformer.EditedMediaItem;
 import androidx.media3.transformer.EditedMediaItemSequence;
 import androidx.media3.transformer.ExportException;
@@ -4988,6 +4993,9 @@ public class OrvixWebViewPlugin extends Plugin {
     public void mergeDashToMp4(PluginCall call) {
         final String sourceUrl = call.getString("url", "").trim();
         final String requestedName = call.getString("filename", "orvix_dash_export.mp4");
+        final String referer = call.getString("referer", "").trim();
+        final String userAgent = call.getString("userAgent", "").trim();
+        final String cookies = call.getString("cookies", "").trim();
         if (!(sourceUrl.startsWith("https://") || sourceUrl.startsWith("http://"))) {
             call.reject("A valid HTTP(S) DASH manifest URL is required");
             return;
@@ -5017,7 +5025,40 @@ public class OrvixWebViewPlugin extends Plugin {
                     new EditedMediaItemSequence(editedItem);
                 Composition composition = new Composition.Builder(sequence).build();
 
+                Map<String, String> requestHeaders = new HashMap<>();
+                if (!referer.isEmpty() && !referer.contains("\r") && !referer.contains("\n")) {
+                    requestHeaders.put("Referer", referer);
+                    try {
+                        Uri refererUri = Uri.parse(referer);
+                        String origin = refererUri.getScheme() + "://" + refererUri.getAuthority();
+                        if (origin.startsWith("http://") || origin.startsWith("https://")) {
+                            requestHeaders.put("Origin", origin);
+                        }
+                    } catch (Exception ignored) {
+                        // Referer remains usable even if Origin cannot be derived.
+                    }
+                }
+                if (!cookies.isEmpty() && !cookies.contains("\r") && !cookies.contains("\n")) {
+                    requestHeaders.put("Cookie", cookies);
+                }
+                DefaultHttpDataSource.Factory httpDataSourceFactory =
+                    new DefaultHttpDataSource.Factory()
+                        .setAllowCrossProtocolRedirects(true)
+                        .setDefaultRequestProperties(requestHeaders);
+                if (!userAgent.isEmpty() && !userAgent.contains("\r") && !userAgent.contains("\n")) {
+                    httpDataSourceFactory.setUserAgent(userAgent);
+                }
+                DefaultMediaSourceFactory mediaSourceFactory =
+                    new DefaultMediaSourceFactory(getContext())
+                        .setDataSourceFactory(httpDataSourceFactory);
+
                 Transformer transformer = new Transformer.Builder(getContext())
+                    .setAssetLoaderFactory(new ExoPlayerAssetLoader.Factory(
+                        getContext(),
+                        new DefaultDecoderFactory(getContext()),
+                        Clock.DEFAULT,
+                        mediaSourceFactory
+                    ))
                     .addListener(new Transformer.Listener() {
                         @Override
                         public void onCompleted(Composition completedComposition, ExportResult exportResult) {
