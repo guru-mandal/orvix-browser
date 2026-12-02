@@ -209,6 +209,23 @@ public class OrvixWebViewPlugin extends Plugin {
         + "patchInitial();if(window.MutationObserver&&document.documentElement){var mo=new MutationObserver(patchInitial);mo.observe(document.documentElement,{childList:true,subtree:true});}"
         + "})();";
 
+    // Baseline cross-site ad delivery domains. The live filter engine can add more
+    // domains from EasyList/uBlock-compatible sources; keep analytics/essential services out.
+    private static final String[] DEFAULT_AD_DOMAINS = new String[] {
+        "doubleclick.net", "googlesyndication.com", "googleadservices.com",
+        "adservice.google.com", "adservice.google.co.in", "amazon-adsystem.com",
+        "adnxs.com", "adsrvr.org", "criteo.com", "taboola.com", "outbrain.com",
+        "mgid.com", "pubmatic.com", "rubiconproject.com", "openx.net",
+        "smartadserver.com", "casalemedia.com", " Indexww.com".trim(),
+        " lijit.com".trim(), "33across.com", "sharethrough.com", "undertone.com",
+        " triplelift.com".trim(), "yieldmo.com", "bidswitch.net", " adform.net".trim(),
+        "adsterra.com", "highperformanceformat.com", "effectivegatecpm.com",
+        "popads.net", "popcash.net", "propellerads.com", "monetag.com",
+        "exoclick.com", "hilltopads.net", "admaven.com", "clickadu.com",
+        "adcash.com", "juicyads.com", "trafficjunky.net", "revcontent.com",
+        "zemanta.com", "shareasale.com", "impact.com"
+    };
+
     private static final byte[] EMPTY_GIF_BYTES = new byte[] {
         71, 73, 70, 56, 57, 97, 1, 0, 1, 0, (byte) 128, 0, 0, 0, 0, 0,
         (byte) 255, (byte) 255, (byte) 255, 33, (byte) 249, 4, 1, 0, 0, 0, 0,
@@ -241,9 +258,13 @@ public class OrvixWebViewPlugin extends Plugin {
         "def(window,'adblockEnabled',false);" +
         "def(window,'adBlockEnabled',false);" +
         "def(window,'adBlockDetected',false);" +
+        "def(window,'isAdblockEnabled',false);" +
+        "def(window,'isAdblockActive',false);" +
         "def(window,'hasAdBlock',false);" +
         "def(window,'abDetected',false);" +
         "def(window,'blockAdBlock',false);" +
+        "def(window,'FuckAdBlock',fakeApi);" +
+        "def(window,'BlockAdBlock',fakeApi);" +
         "def(window,'google_ad_status',1);" +
         "def(window,'noBlocker',true);" +
         "var fakeApi={on:function(d,fn){if(!d&&typeof fn==='function'){try{fn();}catch(e){}}return this;},onDetected:function(){return this;},onNotDetected:function(fn){if(typeof fn==='function'){try{fn();}catch(e){}}return this;},check:function(){return false;},emitEvent:function(){return this;},clearEvent:function(){return this;},setOption:function(){return this;}};" +
@@ -5466,6 +5487,9 @@ public class OrvixWebViewPlugin extends Plugin {
         shieldScript = call.getString("shieldScript", "");
 
         blockedDomains.clear();
+        // Keep a useful baseline even when the frontend's custom filter list is empty.
+        // User-provided domains are merged below instead of replacing these defaults.
+        Collections.addAll(blockedDomains, DEFAULT_AD_DOMAINS);
         JSArray blockedArr = call.getArray("blockedDomains");
         if (blockedArr != null) {
             try {
