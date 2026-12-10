@@ -428,7 +428,7 @@ public class OrvixDownloadService extends Service {
                     long remaining = getContentLengthCompat(conn);
                     if (remaining > 0) task.totalBytes = existingLength + remaining;
                 }
-            } else if (code == HttpURLConnection.HTTP_REQUESTED_RANGE_NOT_SATISFIABLE && existingLength > 0) {
+            } else if (code == 416 && existingLength > 0) {
                 conn.disconnect();
                 conn = openConnectionFollowingRedirects(task, 0L);
                 code = conn.getResponseCode();
