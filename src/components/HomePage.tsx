@@ -66,24 +66,6 @@ const IncognitoGlyph: React.FC<{ className?: string }> = ({
   </svg>
 );
 
-const AdBlockShield: React.FC = () => (
-  <svg viewBox="0 0 32 36" className="w-[25px] h-[28px] shrink-0 drop-shadow-[0_0_7px_rgba(20,220,150,0.22)]" aria-hidden="true">
-    <defs>
-      <linearGradient id="orvix-shield-green" x1="0" y1="0" x2="1" y2="1">
-        <stop offset="0%" stopColor="#56F044" />
-        <stop offset="100%" stopColor="#00B978" />
-      </linearGradient>
-      <linearGradient id="orvix-shield-blue" x1="0" y1="0" x2="1" y2="1">
-        <stop offset="0%" stopColor="#16C8F4" />
-        <stop offset="100%" stopColor="#0757E8" />
-      </linearGradient>
-    </defs>
-    <path d="M16 1.5 2.5 6.2v9.4c0 8.3 5.6 15.2 13.5 18.9V1.5Z" fill="url(#orvix-shield-green)" />
-    <path d="M16 1.5 29.5 6.2v9.4c0 8.3-5.6 15.2-13.5 18.9V1.5Z" fill="url(#orvix-shield-blue)" />
-    <path d="m9.2 17.9 4.5 4.4 9.4-10" fill="none" stroke="#fff" strokeWidth="3.4" strokeLinecap="round" strokeLinejoin="round" />
-  </svg>
-);
-
 const ShortcutFavicon: React.FC<{ shortcut: SpeedDialShortcut }> = ({ shortcut }) => {
   const [failed, setFailed] = useState(false);
   let hostname = '';
@@ -364,19 +346,19 @@ export const HomePage: React.FC<HomePageProps> = ({
               <form
                 onSubmit={handleSubmit}
                 onClick={() => inputRef.current?.focus()}
-                className={`flex-1 min-w-0 h-14 min-h-[56px] rounded-full pl-5 pr-4 flex items-center gap-3 transition-all duration-200 border shadow-[inset_0_1px_0_rgba(255,255,255,0.035)] ${
+                className={`flex-1 min-w-0 h-12 min-h-[48px] rounded-full pl-4 pr-2 flex items-center gap-2.5 transition-all duration-150 ${
                   isIncognito
-                    ? 'bg-[#261D40] border-violet-300/20 focus-within:border-violet-300/55 ring-1 ring-violet-400/10'
-                    : 'bg-[#1A3A3A] border-[#245456] dark:bg-[#1A3A3A] dark:border-[#245456] focus-within:border-[#2C7774] focus-within:shadow-[0_0_0_2px_rgba(45,160,150,0.12)]'
+                    ? 'bg-[#261D40] focus-within:bg-[#2F244F] ring-1 ring-violet-400/20 focus-within:ring-violet-400/70'
+                    : 'bg-slate-200/85 dark:bg-[#242424] focus-within:ring-1 focus-within:ring-emerald-400/60'
                 }`}
               >
                 <Search
-                  className={`w-[21px] h-[21px] shrink-0 ${
+                  className={`w-[17px] h-[17px] shrink-0 ${
                     isIncognito
-                      ? 'text-violet-200/85'
-                      : 'text-[#D4DEDE]'
+                      ? 'text-violet-300/80'
+                      : 'text-slate-500 dark:text-[#9A9A9A]'
                   }`}
-                  strokeWidth={1.9}
+                  strokeWidth={2}
                 />
 
                 <input
@@ -402,13 +384,9 @@ export const HomePage: React.FC<HomePageProps> = ({
                   className={`w-full min-w-0 bg-transparent text-[14px] font-sans focus:outline-none ${
                     isIncognito
                       ? 'text-violet-50 placeholder:text-violet-200/70'
-                      : 'text-[#F0F7F6] placeholder:text-[#AFC5C2]'
+                      : 'text-slate-900 dark:text-[#E8EAED] placeholder:text-slate-500 dark:placeholder:text-[#A3A3A3]'
                   }`}
                 />
-
-                <span className="ml-1 flex items-center justify-center shrink-0" role="img" aria-label="Ad blocker active">
-                  <AdBlockShield />
-                </span>
 
                 {query && (
                   <button
