@@ -342,7 +342,7 @@ export const WebViewport: React.FC<WebViewportProps> = ({
       onLoadEnd();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isNative, useEmbeddedNativeWebView, tabId, reloadKey, isIncognito, activeUaString, customReferer]);
+  }, [isNative, useEmbeddedNativeWebView, tabId, reloadKey, isIncognito, desktopSite, activeUaString, customReferer]);
 
   // Hide native Android WebView whenever any Orvix overlay/menu/focus panel opens
   useEffect(() => {

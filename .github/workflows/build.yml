@@ -27,7 +27,7 @@ jobs:
       - name: Setup Node.js 20
         uses: actions/setup-node@v7
         with:
-          node-version: '20'
+          node-version: '24'
 
       - name: Setup Java 17 (Temurin)
         uses: actions/setup-java@v6
@@ -306,7 +306,15 @@ jobs:
             const fs = require("fs");
             const path = "android/app/build.gradle";
             let gradle = fs.readFileSync(path, "utf8");
-            gradle = gradle.replace(/versionCode\s+(\d+)/, (_, current) => "versionCode " + (Number(current) + 1));
+            const runNumber = Number(process.env.GITHUB_RUN_NUMBER || "1");
+            const versionCode = 100000 + runNumber;
+            if (!Number.isSafeInteger(versionCode) || versionCode <= 0 || versionCode > 2100000000) {
+              throw new Error("Invalid GitHub Actions run number for Android versionCode");
+            }
+            if (!/versionCode\s+\d+/.test(gradle)) {
+              throw new Error("Could not find Android versionCode in generated Gradle file");
+            }
+            gradle = gradle.replace(/versionCode\s+\d+/, "versionCode " + versionCode);
             gradle = gradle.replace(/versionName\s+"[^"]+"/, "versionName " + String.fromCharCode(34) + "1.05.05" + String.fromCharCode(34));
             fs.writeFileSync(path, gradle, "utf8");
           '

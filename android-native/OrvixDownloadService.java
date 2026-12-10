@@ -407,11 +407,38 @@ public class OrvixDownloadService extends Service {
                 if (contentRange == null || !contentRange.toLowerCase(Locale.ROOT).startsWith(expectedRangeStart)) {
                     throw new IllegalStateException("Server returned an invalid resume range");
                 }
-                appendMode = true;
-                long remaining = getContentLengthCompat(conn);
-                if (remaining > 0) {
-                    task.totalBytes = existingLength + remaining;
+                String resumeEtag = conn.getHeaderField("ETag");
+                boolean validatorChanged =
+                    task.etag != null && !task.etag.isEmpty() &&
+                    resumeEtag != null && !resumeEtag.trim().isEmpty() &&
+                    !task.etag.equals(resumeEtag.trim());
+                if (validatorChanged) {
+                    conn.disconnect();
+                    conn = openConnectionFollowingRedirects(task, 0L);
+                    code = conn.getResponseCode();
+                    if (code != HttpURLConnection.HTTP_OK) {
+                        throw new IllegalStateException("Resource changed during resume; full restart was rejected (HTTP " + code + ")");
+                    }
+                    appendMode = false;
+                    task.downloadedBytes = 0L;
+                    long len = getContentLengthCompat(conn);
+                    if (len > 0) task.totalBytes = len;
+                } else {
+                    appendMode = true;
+                    long remaining = getContentLengthCompat(conn);
+                    if (remaining > 0) task.totalBytes = existingLength + remaining;
                 }
+            } else if (code == HttpURLConnection.HTTP_REQUESTED_RANGE_NOT_SATISFIABLE && existingLength > 0) {
+                conn.disconnect();
+                conn = openConnectionFollowingRedirects(task, 0L);
+                code = conn.getResponseCode();
+                if (code != HttpURLConnection.HTTP_OK) {
+                    throw new IllegalStateException("Server rejected resume and full restart failed (HTTP " + code + ")");
+                }
+                appendMode = false;
+                task.downloadedBytes = 0L;
+                long len = getContentLengthCompat(conn);
+                if (len > 0) task.totalBytes = len;
             } else if (code >= 200 && code < 300) {
                 // The server ignored Range and returned the full resource (HTTP 200).
                 // Resume is unsupported for this URL, so safely restart from byte zero
